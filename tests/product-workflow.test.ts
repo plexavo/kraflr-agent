@@ -93,8 +93,8 @@ test('duplicate reports backfill into one stable lead, preserve aliases and deci
   store.close()
   const legacy = new DatabaseSync(file)
   const version = Number(legacy.prepare('PRAGMA user_version').get()!.user_version)
-  // Rewinds past the evidence, checkout and agent-record migrations plus the two that follow them (per-panel running index, Claude kind).
-  legacy.exec(`DROP TABLE agent_records; ALTER TABLE scope_revisions DROP COLUMN roeReference; ALTER TABLE agent_sessions DROP COLUMN role; DROP TABLE repository_checkouts; DROP TABLE evidence_links; DROP TABLE evidence_items; PRAGMA user_version = ${version - 6}`)
+  // Rewinds past the evidence, checkout and agent-record migrations plus the three that follow them (per-panel running index, Claude kind, severity on lead reviews).
+  legacy.exec(`DROP TABLE agent_records; ALTER TABLE lead_reviews DROP COLUMN severity; ALTER TABLE scope_revisions DROP COLUMN roeReference; ALTER TABLE agent_sessions DROP COLUMN role; DROP TABLE repository_checkouts; DROP TABLE evidence_links; DROP TABLE evidence_items; PRAGMA user_version = ${version - 7}`)
   legacy.close()
   store = openStore(file)
   assert.equal(store.listEvidence(panel.id, 0).counts.killed_lead, 1)

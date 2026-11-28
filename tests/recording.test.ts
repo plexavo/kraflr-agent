@@ -13,7 +13,7 @@ function setup() {
   const store = openStore(':memory:'), panel = store.createPanel({ name: 'Recording', type: 'web' })
   store.saveScope(panel.id, 0, { ...emptyScope, targetName: 'Synthetic', webTargets: 'https://app.example.test', notes: 'Synthetic lab.', accessMode: 'read_only' })
   const agent: AgentTerminalInfo = { id: randomUUID(), panelId: panel.id, kind: 'claude', mode: 'terminal', label: 'Parent', state: 'running', chat: true, parent: true, promptReady: true, startedAt: 'now', scopeVersion: 1, exitCode: null }
-  const lead = (title = 'Export ignores the owner', path = 'GET /api/export') => recordLead(store, agent, { title, path, why: 'The ID is taken from the query.', hypothesis: 'The export is not checked against the owner.', attack: 'Any signed-in user changes the ID.', impact: 'Other users’ exports can be read.' }).id!
+  const lead = (title = 'Export ignores the owner', path = 'GET /api/export') => recordLead(store, agent, { title, path, plain: 'A logged-in user can change a number in the URL and download other users\' exported files.', why: 'The ID is taken from the query.', hypothesis: 'The export is not checked against the owner.', attack: 'Any signed-in user changes the ID.', impact: 'Other users’ exports can be read.' }).id!
   return { store, panel, agent, lead }
 }
 const tested = 'Requested /api/export?id=2 as user A and received HTTP 403 with an empty body.'
@@ -33,7 +33,7 @@ test('an agent kills a lead it tested, with its note labelled and the lead liste
     assert.match(buildReport(store, panel.id), /Ruled out \(1\)[\s\S]*Killed by Parent/)
     assert.equal(killLead(store, agent, { id, tested, reason }).killed, true, 'killing it again changes nothing')
     assert.equal(store.readEvidence(panel.id, id).reviews.length, 1)
-    assert.throws(() => confirmLead(store, agent, { id, proof: 'x'.repeat(100), control: 'y'.repeat(40) }), /Only an open lead/)
+    assert.throws(() => confirmLead(store, agent, { id, proof: 'x'.repeat(100), control: 'y'.repeat(40), severity: 'high' }), /Only an open lead/)
   } finally { store.close() }
 })
 
@@ -51,7 +51,7 @@ test('an agent cannot kill a Finding, overrule the researcher or dismiss an uphe
   const { store, panel, agent, lead } = setup()
   try {
     const finding = lead()
-    confirmLead(store, agent, { id: finding, proof: 'x'.repeat(100), control: 'y'.repeat(40) })
+    confirmLead(store, agent, { id: finding, proof: 'x'.repeat(100), control: 'y'.repeat(40), severity: 'high' })
     assert.throws(() => killLead(store, agent, { id: finding, tested, reason }), /This is a Finding/)
     const reopened = lead('Reset token is reusable', 'POST /api/reset')
     killLead(store, agent, { id: reopened, tested, reason })

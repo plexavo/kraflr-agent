@@ -96,7 +96,7 @@ test('the prepared research prompt is built from the saved scope for each type, 
   const codePrompt = kickoffPrompt(code)
   assert.match(codePrompt, /review Export tools \(Open-source code review, scope revision 1\)/); assert.match(codePrompt, /https:\/\/github\.com\/example\/export-tools @ HEAD/)
   assert.match(codePrompt, /No network tests/); assert.match(codePrompt, /Use a Child only if it clearly saves time/); assert.match(codePrompt, /kraflr agent lead/)
-  assert.match(codePrompt, /Move a lead to Findings with `kraflr agent confirm` only when you reproduced it with a control case; I decide on the rest/); assert.doesNotMatch(codePrompt, /Do not run project code|kraflr-result|tasks array/)
+  assert.match(codePrompt, /Move a lead to Findings with `kraflr agent confirm --severity critical\|high\|medium\|low` only when you reproduced it with a control case; I decide on the rest/); assert.doesNotMatch(codePrompt, /Do not run project code|kraflr-result|tasks array/)
   const found = store.saveScope(store.createPanel({ name: 'Find', type: 'source' }).id, 0, { ...source, repository: '', revision: '', repositoryMode: 'discover', repositoryDiscovery: 'The Export Tools plugin by Example' })
   assert.match(kickoffPrompt(found), /official repository is not confirmed yet: find it first \(The Export Tools plugin by Example\)/)
 

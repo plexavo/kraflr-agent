@@ -7,8 +7,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { openStore } from '../server/db.ts'
 import { emptyScope } from '../shared/research.ts'
 
-// The last three migrations add a per-panel running index, a Claude-capable agent_sessions table and the rules-of-engagement reference.
-const newestMigrations = 3
+// The last four migrations add a per-panel running index, a Claude-capable agent_sessions table, the rules-of-engagement reference and the finding severity column.
+const newestMigrations = 4
 
 test('existing workspaces keep their agents and Parent while gaining the Claude kind and per-panel verification index', async () => {
   const base = await realpath(tmpdir()), folder = await mkdtemp(join(base, 'kraflr-migrate-')), file = join(folder, 'state.sqlite')
@@ -29,6 +29,7 @@ test('existing workspaces keep their agents and Parent while gaining the Claude 
     try {
       raw.exec('PRAGMA foreign_keys = OFF')
       raw.exec(`
+        ALTER TABLE lead_reviews DROP COLUMN severity;
         ALTER TABLE scope_revisions DROP COLUMN roeReference;
         DROP INDEX verification_running_panel;
         CREATE UNIQUE INDEX verification_running ON verification_runs (status) WHERE status = 'running';

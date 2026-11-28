@@ -193,6 +193,9 @@ const migrations = [`
   DROP TABLE agent_parents_backup;
 `, `
   ALTER TABLE scope_revisions ADD COLUMN roeReference TEXT NOT NULL DEFAULT '';
+`, `
+  ALTER TABLE lead_reviews ADD COLUMN severity TEXT
+    CHECK (severity IN ('critical', 'high', 'medium', 'low'));
 `]
 
 // Lead IDs use their immutable run ID and result position, including runs saved before this feature.
@@ -215,7 +218,11 @@ const evidenceQuery = `
   SELECT c.panelId, c.id, c.title, c.path, c.startLine, c.endLine, c.scopeVersion, c.createdAt, c.status,
     c.hasAcceptedFinding,
     CASE WHEN c.status = 'closed' THEN 'killed_lead' WHEN c.reviewTag IS NOT NULL THEN c.reviewTag
-      WHEN c.hasAcceptedFinding THEN 'finding' ELSE c.originalKind END AS tag
+      WHEN c.hasAcceptedFinding THEN 'finding' ELSE c.originalKind END AS tag,
+    (SELECT severity FROM lead_reviews WHERE panelId = c.panelId
+       AND leadId IN (SELECT aliasId FROM evidence_links WHERE canonicalId = c.id)
+       AND tag = 'finding' AND severity IS NOT NULL
+       ORDER BY savedAt DESC, version DESC LIMIT 1) AS severity
   FROM reviewed c
 `
 
@@ -376,12 +383,12 @@ export function openStore(filename: string) {
     ORDER BY json_extract(record, '$.startedAt') DESC, priority DESC LIMIT 1
   `)
   const leadReviews = database.prepare(`
-    SELECT version, status, note, nextAction, savedAt, tag FROM lead_reviews
+    SELECT version, status, note, nextAction, savedAt, tag, severity FROM lead_reviews
     WHERE panelId = ? AND leadId IN (SELECT aliasId FROM evidence_links WHERE canonicalId = ?) ORDER BY savedAt DESC, version DESC LIMIT 25
   `)
-  const insertLeadReview = database.prepare('INSERT INTO lead_reviews (panelId, leadId, version, status, note, nextAction, savedAt, tag) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+  const insertLeadReview = database.prepare('INSERT INTO lead_reviews (panelId, leadId, version, status, note, nextAction, savedAt, tag, severity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
   const recentLeadReviews = database.prepare(`
-    SELECT leadId, status, note, nextAction, savedAt, tag FROM lead_reviews
+    SELECT leadId, status, note, nextAction, savedAt, tag, severity FROM lead_reviews
     WHERE panelId = ? ORDER BY savedAt DESC, version DESC LIMIT 8
   `)
   const getFixture = database.prepare('SELECT panelId, leadId FROM verification_fixture WHERE singleton = 1')
@@ -642,8 +649,8 @@ export function openStore(filename: string) {
           record.killedLead={note:`${who} ran the approved test: the hypothesis did not reproduce and the control passed. ${project.summary}`.slice(0,1200),killedAt:new Date().toISOString()}
         }
         if(changeTest.run(record.status,JSON.stringify(record),record.id,'running').changes){
-          if(record.finding)insertLeadReview.run(record.panelId,lead.id,(lead.reviews[0]?.version??0)+1,'open',record.finding.note,lead.reviews[0]?.nextAction??'',record.finding.acceptedAt,'finding')
-          else if(record.killedLead)insertLeadReview.run(record.panelId,lead.id,(lead.reviews[0]?.version??0)+1,'closed',record.killedLead.note,'',record.killedLead.killedAt,'killed_lead')
+          if(record.finding)insertLeadReview.run(record.panelId,lead.id,(lead.reviews[0]?.version??0)+1,'open',record.finding.note,lead.reviews[0]?.nextAction??'',record.finding.acceptedAt,'finding',null)
+          else if(record.killedLead)insertLeadReview.run(record.panelId,lead.id,(lead.reviews[0]?.version??0)+1,'closed',record.killedLead.note,'',record.killedLead.killedAt,'killed_lead',null)
         }
       })
     },
@@ -707,7 +714,7 @@ export function openStore(filename: string) {
         const lead = readEvidence(panelId, record.leadId)
         const latest = lead.reviews[0]
         insertLeadReview.run(panelId, lead.id, (latest?.version ?? 0) + 1, 'open', note, latest?.nextAction ?? '',
-          record.finding.acceptedAt, 'finding')
+          record.finding.acceptedAt, 'finding', null)
         return record
       })
     },
@@ -745,6 +752,7 @@ export function openStore(filename: string) {
     saveLeadReview(panelId: string, id: string, input: SaveLeadReview) {
       const note = input.note.trim()
       const nextAction = input.nextAction.trim()
+      const severity = input.severity ?? null
       if (input.status === 'closed' && !note) throw new StoreError(400, 'Record why you are killing this lead.')
       return transaction(database, () => {
         const lead = readEvidence(panelId, id)
@@ -762,9 +770,12 @@ export function openStore(filename: string) {
         if (lead.tag === 'finding' && tag !== 'finding' && !note) {
           throw new StoreError(400, 'Record your reason for changing a confirmed finding.')
         }
-        if (latest?.status === input.status && latest.note === note && latest.nextAction === nextAction && (latest.tag ?? null) === tag) return lead
+        if (severity && !['critical', 'high', 'medium', 'low'].includes(severity)) {
+          throw new StoreError(400, 'Severity must be one of critical, high, medium, low.')
+        }
+        if (latest?.status === input.status && latest.note === note && latest.nextAction === nextAction && (latest.tag ?? null) === tag && (latest.severity ?? null) === severity) return lead
         if (version !== input.expectedVersion) throw new StoreError(409, 'This lead changed in another tab. Reload it before saving.')
-        insertLeadReview.run(panelId, lead.id, version + 1, input.status, note, nextAction, new Date().toISOString(), tag)
+        insertLeadReview.run(panelId, lead.id, version + 1, input.status, note, nextAction, new Date().toISOString(), tag, severity)
         return readEvidence(panelId, id)
       })
     },

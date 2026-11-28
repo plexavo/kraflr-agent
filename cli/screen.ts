@@ -2,8 +2,8 @@ import { createRequire } from 'node:module'
 import type { Terminal as HeadlessTerminal, IBufferCell } from '@xterm/headless'
 const { Terminal } = createRequire(import.meta.url)('@xterm/headless') as typeof import('@xterm/headless')
 export const clean = (value: unknown) => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g,' ')
-// gold = in progress, green = passed, red = error, accent = what you have selected. Plain text is ink; secondary text is muted.
-export const colors = { gold:'\x1b[38;2;236;201;110m', muted:'\x1b[38;2;139;143;152m', ink:'\x1b[38;2;224;226;231m', green:'\x1b[38;2;143;197;163m', red:'\x1b[38;2;240;118;118m', border:'\x1b[38;2;61;63;70m', accent:'\x1b[38;2;125;169;240m', chip:'\x1b[48;2;38;41;52m', bold:'\x1b[1m', reset:'\x1b[0m' }
+// gold = in progress, green = passed, red = error, accent = what you have selected (brand yellow). Plain text is ink; secondary text is muted.
+export const colors = { gold:'\x1b[38;2;236;201;110m', muted:'\x1b[38;2;139;143;152m', ink:'\x1b[38;2;224;226;231m', green:'\x1b[38;2;143;197;163m', red:'\x1b[38;2;240;118;118m', border:'\x1b[38;2;61;63;70m', accent:'\x1b[38;2;251;206;76m', chip:'\x1b[48;2;38;41;52m', bold:'\x1b[1m', reset:'\x1b[0m' }
 export type Tone = 'error' | 'progress' | 'pass' | 'info'
 export const toneColor: Record<Tone, string> = { error: colors.red, progress: colors.gold, pass: colors.green, info: colors.ink }
 /** How a lead's verification state reads at a glance: red when it needs attention, yellow while it moves, green when it passed. */
@@ -60,4 +60,11 @@ export function paneLayout(r:Rect,count:number):Rect[]{
   if(count===2)return[{...r,w:left},{...r,x:r.x+left,w:r.w-left}]
   if(count===3)return[{...r,w:left},{x:r.x+left,y:r.y,w:r.w-left,h:top},{x:r.x+left,y:r.y+top,w:r.w-left,h:r.h-top}]
   return paneGrid(r)
+}
+/** Full-width agent panes stacked one on top of another. The last pane absorbs the pixel remainder so nothing gets clipped. */
+export function paneStack(r:Rect,count:number):Rect[]{
+  if(count<=0)return[]
+  const rows=Array<Rect>(count),base=Math.floor(r.h/count)
+  for(let i=0;i<count;i++){const h=i===count-1?r.h-base*(count-1):base;rows[i]={x:r.x,y:r.y+i*base,w:r.w,h}}
+  return rows
 }

@@ -91,11 +91,12 @@ export function report(reply: string) {
   const leads = Array.isArray(data.leads) ? data.leads.slice(0, 12).flatMap<ResearchLead>((item) => {
     const title = cleanText(item?.title, 160)
     const explanation = cleanText(item?.explanation, 2400)
+    const plainExplanation = cleanText(item?.plainExplanation, 1200)
     const path = cleanText(item?.path, 500)
     const { startLine, endLine } = item ?? {}
     if (!title || !explanation || !path || !Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) ||
         startLine < 1 || endLine < startLine || endLine > 300_000 || endLine - startLine >= 120) return []
-    return [{ title, explanation, path, startLine, endLine, ...(typeof item.id === 'string' && /^[a-f0-9-]{36}:(?:[0-9]{1,2}|source)$/.test(item.id) ? { id: item.id } : {}), verification: readProjectVerification(item.verification),
+    return [{ title, explanation, ...(plainExplanation ? { plainExplanation } : {}), path, startLine, endLine, ...(typeof item.id === 'string' && /^[a-f0-9-]{36}:(?:[0-9]{1,2}|source)$/.test(item.id) ? { id: item.id } : {}), verification: readProjectVerification(item.verification),
       ...classifyAgentEvidence(item) }]
   }) : []
   const tasks = Array.isArray(data.tasks) ? data.tasks.slice(0, 12).flatMap((item) => {

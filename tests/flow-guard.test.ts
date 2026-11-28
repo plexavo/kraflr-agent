@@ -25,7 +25,7 @@ function setup(workspace = '') {
   store.saveScope(panel.id, 0, { ...emptyScope, targetName: 'Synthetic', repository: 'https://example.test/synthetic', revision: 'a'.repeat(40), accessMode: 'read_only', workspacePath: workspace })
   const parent: AgentTerminalInfo = { id: randomUUID(), panelId: panel.id, kind: 'claude', mode: 'terminal', label: 'Parent', state: 'running', chat: true, parent: true, promptReady: true, startedAt: 'now', scopeVersion: 1, exitCode: null }
   const child: AgentTerminalInfo = { ...parent, id: randomUUID(), kind: 'cline', label: 'Child', parent: false }
-  const lead = (title = 'Unparameterised search query', lines = '10-12') => recordLead(store, parent, { title, path: 'app/db.py', lines, why: 'The query is built with an f-string.', hypothesis: 'The search term reaches SQL unescaped.', attack: 'Anyone who can call the search route.', impact: 'Rows of other users can be read.' })
+  const lead = (title = 'Unparameterised search query', lines = '10-12') => recordLead(store, parent, { title, path: 'app/db.py', lines, plain: 'A search box lets a visitor drop raw text into the database query, which can expose other users\' data.', why: 'The query is built with an f-string.', hypothesis: 'The search term reaches SQL unescaped.', attack: 'Anyone who can call the search route.', impact: 'Rows of other users can be read.' })
   return { store, panel, parent, child, lead }
 }
 
@@ -97,20 +97,23 @@ test('an agent moves a lead to Findings only with proof and a control, and never
   const proof = 'GET /search?q=x%27+UNION+SELECT+password+FROM+users-- returned HTTP 200 with the other user’s password hash in the body.'
   const control = 'The same route with q=x returned HTTP 200 and an empty list.'
   try {
-    assert.throws(() => confirmLead(store, parent, { id, proof: 'It looks vulnerable.', control }), /Reading code is not proof/)
-    assert.throws(() => confirmLead(store, parent, { id, proof, control: '' }), /control/)
+    assert.throws(() => confirmLead(store, parent, { id, proof: 'It looks vulnerable.', control, severity: 'high' }), /Reading code is not proof/)
+    assert.throws(() => confirmLead(store, parent, { id, proof, control: '', severity: 'high' }), /control/)
+    assert.throws(() => confirmLead(store, parent, { id, proof, control }), /--severity is required/)
+    assert.throws(() => confirmLead(store, parent, { id, proof, control, severity: 'urgent' }), /critical, high, medium, low/)
     assert.equal(store.readEvidence(panel.id, id).tag, 'lead')
-    assert.equal(confirmLead(store, parent, { id, proof, control }).confirmed, true)
+    assert.equal(confirmLead(store, parent, { id, proof, control, severity: 'high' }).confirmed, true)
     const saved = store.readEvidence(panel.id, id)
-    assert.equal(saved.tag, 'finding'); assert.equal(saved.verificationProgress?.label, 'Confirmed by agent'); assert.match(saved.reviews[0]!.note, /^Confirmed by Parent .*did not check it independently/)
+    assert.equal(saved.tag, 'finding'); assert.equal(saved.reviews[0]!.severity, 'high'); assert.equal(saved.verificationProgress?.label, 'Confirmed by agent'); assert.match(saved.reviews[0]!.note, /^Confirmed by Parent .*did not check it independently/)
     assert.match(buildReport(store, panel.id), /Agent-confirmed[\s\S]*not independently checked/)
+    assert.match(buildReport(store, panel.id), /Severity: High/)
     // The researcher moves it back; the agent cannot promote it again.
     store.saveLeadReview(panel.id, id, { expectedVersion: saved.reviews[0]!.version, status: 'open', tag: 'lead', note: 'The proof used test data only.', nextAction: '' })
-    assert.throws(() => confirmLead(store, parent, { id, proof, control }), /Only the researcher/)
+    assert.throws(() => confirmLead(store, parent, { id, proof, control, severity: 'high' }), /Only the researcher/)
     const disputed = lead('Missing ownership check on export', '40-44').id!
     assert.notEqual(disputed, id)
     store.saveLeadReview(panel.id, disputed, { expectedVersion: 0, status: 'open', note: 'Challenge by Child: does not hold. The input is escaped.', nextAction: '' })
-    assert.throws(() => confirmLead(store, parent, { id: disputed, proof, control }), /did not confirm/)
+    assert.throws(() => confirmLead(store, parent, { id: disputed, proof, control, severity: 'high' }), /did not confirm/)
   } finally { store.close() }
 })
 
@@ -119,7 +122,7 @@ test('a Docker verification in flight cannot be bypassed by confirming the lead'
   const id = lead().id!
   try {
     store.startResearchRun({ id: randomUUID(), panelId: panel.id, parentId: parent.id, parentName: 'Parent', scopeVersion: 1, purpose: 'verification', leadId: id, objective: 'Prepare', status: 'running', phase: 'Preparing', startedAt: new Date().toISOString(), endedAt: null, summary: '', tasks: [], leads: [], deadEnds: [], nextSteps: [] })
-    assert.throws(() => confirmLead(store, parent, { id, proof: 'x'.repeat(100), control: 'y'.repeat(40) }), /verification of this lead is in progress/)
+    assert.throws(() => confirmLead(store, parent, { id, proof: 'x'.repeat(100), control: 'y'.repeat(40), severity: 'high' }), /verification of this lead is in progress/)
   } finally { store.close() }
 })
 

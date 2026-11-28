@@ -1,5 +1,5 @@
 import { accessLabels, researchLabels } from '../shared/research.ts'
-import { confirmationNote, evidenceTagLabels } from '../shared/evidence.ts'
+import { confirmationNote, evidenceTagLabels, findingSeverity, severityLabels } from '../shared/evidence.ts'
 import type { ResearchStore } from './db.ts'
 
 const fence = (text: string) => '```\n' + text.replace(/```/g, "'''").trimEnd() + '\n```'
@@ -36,9 +36,11 @@ export function buildReport(store: ResearchStore, panelId: string, appendix: str
   findings.forEach((lead, index) => {
     // An agent's own confirmation is labelled as such, never as the researcher's evidence.
     const confirmed = confirmationNote(lead.reviews), note = confirmed ?? lead.reviews.find((review) => review.tag === 'finding') ?? lead.reviews[0]
-    lines.push(`### ${index + 1}. ${lead.title}`, '', `- Location: ${lead.path}${panel.type === 'web' ? '' : `:${lead.startLine}–${lead.endLine}`}`, `- Scope revision: ${lead.scopeVersion}${lead.commit ? ` · commit ${lead.commit}` : ''}`, `- Found by: ${lead.agent}`)
+    const severity = findingSeverity(lead.reviews)
+    lines.push(`### ${index + 1}. ${lead.title}`, '', `- Severity: ${severity ? severityLabels[severity] : 'not set'}`, `- Location: ${lead.path}${panel.type === 'web' ? '' : `:${lead.startLine}–${lead.endLine}`}`, `- Scope revision: ${lead.scopeVersion}${lead.commit ? ` · commit ${lead.commit}` : ''}`, `- Found by: ${lead.agent}`)
+    if (lead.plainExplanation) lines.push('', '**In plain English.**', '', lead.plainExplanation)
     if (lead.security) lines.push('', `**Hypothesis.** ${lead.security.hypothesis}`, '', `**Attack path.** ${lead.security.attackPath}`, '', `**Impact.** ${lead.security.impact}`)
-    if (lead.explanation) lines.push('', '**What the agent observed.**', '', lead.explanation)
+    if (lead.explanation) lines.push('', '**Technical detail — what the agent observed.**', '', lead.explanation)
     if (note?.note) lines.push('', confirmed ? `**Agent-confirmed (${note.savedAt}), not independently checked.**` : `**Researcher's evidence (accepted ${note.savedAt}).**`, '', note.note)
     const extra = lead.reviews.filter((review) => review !== note && review.note)
     if (extra.length) lines.push('', '**Review history.**', '', ...extra.map((review) => `- ${review.savedAt}: ${oneLine(review.note).slice(0, 1200)}`))

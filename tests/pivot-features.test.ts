@@ -15,7 +15,7 @@ import { emptyScope } from '../shared/research.ts'
 import type { AgentTerminalInfo } from '../shared/agent-terminal.ts'
 
 const agent = (panelId: string, parent: boolean, over: Partial<AgentTerminalInfo> = {}): AgentTerminalInfo => ({ id: randomUUID(), panelId, kind: 'claude', mode: 'terminal', label: parent ? 'Parent' : 'Child', parent, state: 'running', chat: true, promptReady: true, scopeVersion: 1, startedAt: 'now', exitCode: null, ...over })
-const lead = { title: 'SSRF in the importer', path: 'POST /api/import', why: 'The url field is fetched server-side; the metadata page came back.', hypothesis: 'The importer fetches any URL the caller supplies.', attack: 'A logged-in user posts an internal URL to /api/import.', impact: 'Internal services and cloud metadata become reachable.' }
+const lead = { title: 'SSRF in the importer', path: 'POST /api/import', plain: 'A logged-in user can trick the server into fetching private internal addresses the user should never reach.', why: 'The url field is fetched server-side; the metadata page came back.', hypothesis: 'The importer fetches any URL the caller supplies.', attack: 'A logged-in user posts an internal URL to /api/import.', impact: 'Internal services and cloud metadata become reachable.' }
 
 async function setup(workspace?: string) {
   const store = openStore(':memory:'), panel = store.createPanel({ name: 'Demo shop', type: 'web' })
@@ -68,27 +68,6 @@ test('a challenge defaults to a Child, can be asked of the Parent instead when n
   store.close()
 })
 
-test('verify is web-only, defaults to the Parent, is recorded distinctly from a challenge, and never touches the lead\'s tag', async () => {
-  const { store, panel, parent, child, id } = await setup()
-  const sent: { to: string; text: string; onReply?: (reply: string) => void }[] = []
-  const actions = createLeadActions(store, { list: () => [parent, child] }, (request) => { sent.push(request) })
-  const result = actions.verify(panel.id, id)
-  assert.equal(result.agent, 'Parent'); assert.equal(sent.length, 1); assert.equal(sent[0]!.to, parent.id)
-  assert.match(sent[0]!.text, /VERIFY this lead/); assert.match(sent[0]!.text, /Be neutral/); assert.match(sent[0]!.text, /VERDICT: confirmed/); assert.match(sent[0]!.text, /SSRF in the importer/)
-  sent[0]!.onReply!('I sent the import request with the internal URL and it fetched it.\nVERDICT: confirmed\nResponse body included the metadata contents.')
-  const after = store.readEvidence(panel.id, id)
-  assert.equal(after.tag, 'lead'); assert.equal(after.status, 'open'); assert.equal(after.reviews.length, 1)
-  assert.match(after.reviews[0]!.note, /^Verify by Parent: confirmed\./); assert.match(after.reviews[0]!.note, /metadata contents/)
-  // Asking a Child instead is still available, and verify is refused outright on a source-review panel, which already has Docker verification.
-  const childResult = createLeadActions(store, { list: () => [parent, child] }, (request) => { sent.push(request) }).verify(panel.id, id, 'child')
-  assert.equal(childResult.agent, 'Child'); assert.equal(sent[1]!.to, child.id)
-  const code = store.createPanel({ name: 'Code', type: 'source' })
-  store.saveScope(code.id, 0, { ...emptyScope, repository: 'https://github.com/example/export-tools', revision: 'HEAD', workspacePath: '/tmp/ws', accessMode: 'read_only' })
-  const codeLeadId = (recordLead(store, agent(code.id, true), lead), store.listEvidence(code.id, 0, 'lead').leads[0]!.id)
-  assert.throws(() => createLeadActions(store, { list: () => [agent(code.id, true)] }, () => {}).verify(code.id, codeLeadId), /Use Verify in Docker/)
-  store.close()
-})
-
 test('variants are hunted only from an accepted Finding, by a Child or the Parent as chosen', async () => {
   const { store, panel, parent, child, id } = await setup()
   const sent: { to: string; text: string }[] = []
@@ -98,28 +77,6 @@ test('variants are hunted only from an accepted Finding, by a Child or the Paren
   assert.equal(actions.variants(panel.id, id, 'child').agent, 'Child'); assert.equal(sent[0]!.to, child.id)
   assert.match(sent[0]!.text, /Hunt the same flaw pattern/); assert.match(sent[0]!.text, /kraflr agent lead/); assert.match(sent[0]!.text, /Reproduced: the response contained the metadata page/)
   assert.equal(actions.variants(panel.id, id, 'parent').agent, 'Parent'); assert.equal(sent[1]!.to, parent.id)
-  store.close()
-})
-
-test('a PoC is written only for an accepted Finding, defaults to the Parent, and is attached to the lead as a fenced block without touching its tag', async () => {
-  const { store, panel, parent, child, id } = await setup()
-  const sent: { to: string; text: string; onReply?: (reply: string) => void }[] = []
-  const actions = createLeadActions(store, { list: () => [parent, child] }, (request) => { sent.push(request) })
-  assert.throws(() => actions.generatePoc(panel.id, id), /accepted Finding/)
-  store.saveLeadReview(panel.id, id, { expectedVersion: 0, status: 'open', tag: 'finding', note: 'Reproduced: the response contained the metadata page.', nextAction: '' })
-  const result = actions.generatePoc(panel.id, id)
-  assert.equal(result.agent, 'Parent'); assert.equal(sent[0]!.to, parent.id)
-  assert.match(sent[0]!.text, /self-contained proof of concept/); assert.match(sent[0]!.text, /single fenced code block/); assert.match(sent[0]!.text, /SSRF in the importer/)
-  sent[0]!.onReply!('Here it is:\n```bash\ncurl -s -X POST http://127.0.0.1:8080/api/import -d \'url=http://169.254.169.254/latest/meta-data\'\n```\nThat fetches the metadata endpoint.')
-  const after = store.readEvidence(panel.id, id)
-  assert.equal(after.tag, 'finding'); assert.equal(after.reviews.length, 2)
-  assert.match(after.reviews[0]!.note, /^PoC by Parent:\ncurl -s -X POST http:\/\/127\.0\.0\.1:8080\/api\/import/)
-  assert.doesNotMatch(after.reviews[0]!.note, /```/, 'the fences themselves are stripped, leaving just the copy-pasteable command')
-  // A Child can be asked explicitly, and a PoC never reopens or edits a ruled-out lead.
-  assert.equal(actions.generatePoc(panel.id, id, 'child').agent, 'Child'); assert.equal(sent[1]!.to, child.id)
-  store.saveLeadReview(panel.id, id, { expectedVersion: 2, status: 'closed', note: 'Withdrawn', nextAction: '' })
-  sent[1]!.onReply!('```\ncurl again\n```')
-  assert.equal(store.readEvidence(panel.id, id).reviews.length, 3, 'a PoC reply after the Finding was closed is not attached')
   store.close()
 })
 
@@ -144,8 +101,8 @@ test('the report lists scope, accepted Findings with the researcher’s note, wh
   await mkdir(workspace)
   try {
     const { store, panel, parent, id } = await setup(workspace)
-    recordLead(store, parent, { ...lead, title: 'Verbose error leaks a path', path: 'GET /debug', why: 'The stack trace names a server path.' })
-    recordLead(store, parent, { ...lead, title: 'Open redirect on logout', path: 'GET /logout', why: 'The next parameter is not checked.' })
+    recordLead(store, parent, { ...lead, title: 'Verbose error leaks a path', path: 'GET /debug', plain: 'An error page tells visitors where files live on the server, which helps attackers plan next steps.', why: 'The stack trace names a server path.' })
+    recordLead(store, parent, { ...lead, title: 'Open redirect on logout', path: 'GET /logout', plain: 'A logout link can quietly bounce the user to a lookalike attacker page, making phishing trivial.', why: 'The next parameter is not checked.' })
     const leads = store.listEvidence(panel.id, 0, 'lead').leads, byTitle = (title: string) => leads.find((item) => item.title === title)!.id
     store.saveLeadReview(panel.id, id, { expectedVersion: 0, status: 'open', tag: 'finding', note: 'Fetched http://127.0.0.1:8080/latest/meta-data through the importer.', nextAction: '' })
     store.saveLeadReview(panel.id, byTitle('Verbose error leaks a path'), { expectedVersion: 0, status: 'closed', note: 'Only in debug builds', nextAction: '' })

@@ -1,12 +1,12 @@
 # Kraflr Agent guide
 
-Kraflr is a terminal workspace for authorized open-source security research. Each research panel owns its scope, agent sessions, Leads, Killed Leads, Findings and research record. Create up to four live agents total; each runs in an independent terminal pane inside Kraflr. OpenCode and Cline use their own sign-ins and model access.
+Kraflr is a terminal workspace for authorized open-source security research. Each research panel owns its scope, agent sessions, a unified **Findings** tab (open leads, confirmed Findings and killed leads together, each tagged with a coloured status chip and, for Findings, a severity) and its research record. Create up to four live agents total; each runs in an independent terminal pane inside Kraflr. OpenCode and Cline use their own sign-ins and model access.
 
 ## The workspace
 
 Start it with `kraflr`. Install steps are in the [README](../README.md).
 
-Maximize Kraflr for multiple agent panes. The workspace works from **75 columns × 25 rows**; around **160 columns × 45 rows** gives four agents more room. Investigation, panel creation and research spaces occupy the upper sidebar; each selected panel's Agents, Leads, Killed leads, Findings, Scope and Research record sit below the lower divider. Its name is centered in bold above the running-agent count. The narrower sidebar and compact header/footer leave more room for terminal panes, which extend to the right edge and final workspace row. Kraflr uses visible buttons and mouse clicks; ordinary **Tab**, arrows and **Enter** also navigate controls. It has no custom letter or control-key shortcuts.
+Maximize Kraflr for multiple agent panes. The workspace works from **75 columns × 25 rows**; around **160 columns × 45 rows** gives four agents more room. Investigation, panel creation and research spaces occupy the upper sidebar; each selected panel's Agents, Findings, Scope and Research record sit below the lower divider. Its name is centered in bold above the running-agent count. The narrower sidebar and compact header/footer leave more room for terminal panes, which extend to the right edge and final workspace row. Kraflr uses visible buttons and mouse clicks; ordinary **Tab**, arrows and **Enter** also navigate controls. It has no custom letter or control-key shortcuts.
 
 Kraflr matches the host background to its charcoal canvas while open and restores the reported background on detach, falling back to a profile-default reset when it is not reported. Fragmented terminal color replies are consumed locally, never sent into an agent. No terminal settings file is changed. Windows Terminal owns the pixels outside the character grid; for literally zero outer padding, set its profile **Appearance → Padding** to **0** ([Microsoft's padding setting](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/profile-appearance#padding)).
 
@@ -38,6 +38,61 @@ One Kraflr view owns each live terminal's input and dimensions. A pane already o
 
 If a workspace or pinned clone was moved or deleted, launching an agent shows the exact missing location and an **Edit scope** action. Save the replacement workspace before retrying. Kraflr creates a new scope revision and prepares the source there; it does not silently rebind the old revision.
 
+## Browser bridge: reuse your own signed-in browser
+
+For a web application test, the hardest manual chore is handing an agent a signed-in session so it can test anything behind the login wall. The browser bridge removes it: open your own Chrome (or Edge or Brave) with the DevTools port exposed, save that URL in Kraflr, and agents can list tabs and run `fetch()` inside a tab's own JavaScript context — so the request goes out with the real cookies your signed-in tab has, without any credential copy-paste.
+
+**Setting it up.**
+
+1. Start Chrome (or any Chromium browser) with a debug port. On any platform:
+
+   ```
+   chrome --remote-debugging-port=9222
+   ```
+
+   Keep this Chrome window open while you research. Sign into the target with a throwaway account you control.
+
+2. In Kraflr: **Tools → Set browser CDP URL** and save `http://127.0.0.1:9222`. **Browser bridge status** in the same tab verifies the connection and counts your open tabs.
+
+3. Agents on a **web application** panel can now call:
+
+   ```
+   kraflr agent browser tabs
+   kraflr agent browser fetch https://app.example.test/api/thing \
+     [--method POST] [--header "Content-Type: application/json"] \
+     [--body '{"name":"x"}' | --body-file payload.json] [--tab <tab-id>]
+   ```
+
+**What's exposed, and what isn't.**
+
+- **Only authorized tabs.** `kraflr agent browser tabs` filters by the panel's authorized targets, so a signed-in tab on an unrelated site is never surfaced to any agent.
+- **Only authorized URLs.** `browser fetch` refuses any URL outside the authorized targets before the request leaves Kraflr, so cookies from the signed-in tab can never reach an out-of-scope origin.
+- **Every call is recorded** as a command entry in the Traffic log, so the researcher sees exactly what each agent did through the browser.
+- **No clicks, no typing.** The bridge is read + fetch only; it never drives UI interactions.
+
+`KRAFLR_BROWSER_CDP_URL` overrides the saved URL for one launch, matching how `KRAFLR_BURP_MCP_URL` works.
+
+## Skills: short instructions you push into any live agent
+
+Open **Skills** in the sidebar for a library of short written instructions you can inject into any agent in the current panel at any point. Each skill is one Markdown file and reaches the agent as a researcher-authored message, so it applies from the agent's next turn.
+
+Kraflr ships a starter set (visible in the Skills tab): **Lead discipline** (record/kill/confirm the moment you know), **Cautious confirmation** (never promote a lead to Finding without reproduction and a control case), **Severity rubric** (how to pick critical/high/medium/low), **Prior advisories** (check public write-ups and CVEs on the target before testing deeply) and **Scope hygiene** (double-check every request stays inside the authorized targets).
+
+Add your own skills by dropping `.md` files into the `skills/` folder of Kraflr's data directory. A user file shadows a bundled skill with the same filename, and the list refreshes each time the tab opens — no restart needed. Format is a short Markdown file with optional frontmatter:
+
+```markdown
+---
+name: Short title
+description: One line, shown next to the name in the tab
+---
+
+The body is the message the agent receives. Write it the way you would a prompt:
+exact commands you want it to run, flags you want it to use, things you want it
+to avoid. The researcher picks which agent to inject it into.
+```
+
+Clicking a skill opens a sub-popup listing the live agents in the current panel; pick one and Kraflr delivers the skill's body as a message from **Researcher**. Nothing executes automatically — the agent reads it and chooses how to apply it.
+
 ## Fast mode: agents work freely, Findings need proof
 
 A Parent explores freely inside the saved scope and records each lead the moment it finds one with a single command, without ending its turn:
@@ -48,13 +103,15 @@ kraflr agent lead --title "SSRF in the importer" --path "POST /api/import" --why
 
 Code reviews add `--lines 10-20`; `--id` updates a lead already recorded. Kraflr never requires a plan, a report format or a verification before an agent tests inside the scope.
 
-**How a lead becomes a Finding.** Three ways: an agent confirms it, an approved Docker test reproduces it, or you accept it with your evidence note. An agent confirms only what it has proven beyond doubt:
+**The Findings tab.** One list holds open leads (yellow ○), confirmed Findings (green ✓ with a severity chip) and ruled-out leads (red ✕), newest first. Each lead carries two explanations: a plain-English one written for a non-expert reader and the technical write-up underneath, separated by a divider.
+
+**How a lead becomes a Finding.** Two ways: an agent confirms it, or you accept it with your evidence note. An agent confirms only what it has proven beyond doubt:
 
 ```
-kraflr agent confirm <lead-id> --proof "what it did and the real response or output" --control "the control case and how it differed"
+kraflr agent confirm <lead-id> --proof "what it did and the real response or output" --control "the control case and how it differed" --severity critical|high|medium|low
 ```
 
-Kraflr requires both parts but **does not check the proof itself**, so the Finding reads **Confirmed by agent**, the report labels it as not independently checked, and **Not valid · move back to Leads** reverses it. An agent cannot confirm a lead you already moved or killed, a lead with a Docker verification in progress, or one a Challenge or Verify did not confirm. Docker verification stays optional for source reviews as **Verify in Docker**.
+Severity is required — it reflects real impact, not how interesting the bug is. Kraflr requires each part but **does not check the proof itself**, so the Finding reads **Confirmed by agent**, the report labels it as not independently checked, and **Not valid · move back to Leads** reverses it. An agent cannot confirm a lead you already moved or killed, or one a Challenge did not confirm.
 
 **Killed leads.** An agent records what its own testing ruled out, with what it tried and why that settles it:
 
@@ -77,9 +134,7 @@ Around that, from the Agents screen and the lead menu:
 - **Kickoff prompt** sends the prepared research prompt to the Parent whenever it is ready (it waits a short while for a starting agent). It first asks for a **hunt depth** (Strix-style presets): **Quick** (one agent, no delegation, ~15 minutes on the highest-value spots), **Standard** (the default — works alone and freely, delegates only when it clearly saves time), or **Deep** (exhaustive coverage, delegates to a Child freely, challenges and hunts variants as it goes). This only changes the prompt's wording; Kraflr does not enforce it. Nothing pops up when an agent starts, and the button disappears once the Parent has been given work, whether that was the kickoff or your own prompt. It stays available under **Agent controls → Research tools**.
 - **Attack-surface map.** The first agent to look at a target saves a map (entry points, authentication, trust boundaries, sinks, what it already tested) with `kraflr agent map --file map.md`; every later session is told to read it first with `kraflr agent map`. Read it under **Agent controls → Research tools → Attack-surface map** or on the Scope screen. On a source-review panel, Kraflr also runs a Semgrep first pass in the background the first time an agent reads context (if `semgrep` is on PATH; silently skipped otherwise) and folds a condensed, severity-sorted summary into the same map — a static pass catches structure an LLM read alone tends to miss, and an agent judging reachability on top of it catches far more than either alone. It never blocks an agent; if the scan is not done yet, the agent just does not see it this time.
 - **Challenge this lead** (on an open lead) asks an agent to try to *disprove* it in about five minutes — a Child if one is running (ideally on a different model, so the Parent keeps working meanwhile), or the Parent itself if no Child is available. Its verdict (holds / does not hold / unclear) is added to the lead as a note. The five minutes is a request in the prompt, not a timer: Kraflr cannot stop an agent without ending its session.
-- **Verify this lead** (web panels, on an open lead) is the live-target equivalent of Verify in Docker: there is no lab to build against a real site, so it asks an agent — the Parent by default, or a Child — to reproduce the claim with an actual request and response and report confirmed, not confirmed or inconclusive, neutrally rather than arguing either side. Its verdict is added to the lead the same way a challenge is; accepting or killing the lead afterward is still entirely yours.
 - **Hunt variants** is offered after you accept a Finding (and from any Finding): an agent looks for the same flaw pattern elsewhere in the scope and records each hit as a new lead.
-- **Generate PoC** (on a Finding) asks the Parent (or a chosen Child) to write a complete, copy-pasteable proof of concept — curl commands, a short script, or exact steps, with real values, nothing left to fill in. It is attached to the Finding and opened with **View PoC**, a scrollable pop-up you can select and copy straight out of.
 - **Replay as a different account** (web panels, on a plain-HTTP entry in Traffic) is the Autorize pattern: resend a request Kraflr already captured with one header swapped for a second account's value (a session cookie, a bearer token) and diff the live response against the original. A matching status and a similar body for a different identity is the signal of broken access control — usually IDOR. The replay is sent directly by Kraflr, not through an agent, and logged as its own traffic entry; it never files a lead by itself. From the result, **Ask the Parent to confirm and record** hands it to the Parent to verify and, if it holds up, record with `kraflr agent lead`. This only works on a captured `http` entry — an HTTPS tunnel is never decrypted, so Kraflr never captured enough of the original request to resend it (see below).
 - **Export report** (Findings screen) writes a Markdown report into the agent workspace: scope, each Finding with the agents' write-up and either your evidence note or the agent's labelled confirmation, what was ruled out and why, what is still open, and for web panels the recorded requests.
 - **Tool gateway** gives every agent one MCP server ("kraflr") instead of a separate one per third-party tool. It exposes `semgrep_scan` itself (run it on demand on any path in the workspace, not just the automatic first pass above), plus `burp_status` and, only once set, every tool Burp Suite's own MCP server reports — each proxied under a `burp_` prefix, discovered live rather than hardcoded, so it tracks whatever your installed Burp version actually offers. Set your running Burp's MCP endpoint from **Agent controls → Research tools → Set Burp MCP URL** (Burp Suite's MCP server extension prints it; Kraflr never starts or bundles Burp itself) — it is saved in the data directory and survives restarts, so there is nothing to export in a shell profile. `KRAFLR_BURP_MCP_URL` still works as a one-off override for a single launch if you set it, taking priority over the saved value. The gateway reads the saved URL when it needs it, so running sessions pick up a new or changed URL on their next `burp_status` call and are told to refresh their tool list; if a CLI does not refresh it, reopen that session. Claude Code gets the gateway through a session `--mcp-config` file, OpenCode through an `mcp` entry in the session's `opencode.json`, and Cline through a session settings file named by `CLINE_MCP_SETTINGS_PATH`, which also keeps the MCP servers from your own Cline settings (servers added from inside a Kraflr Cline session stay in that session). Requests Burp sends for an agent leave from Burp itself, so Kraflr's scope proxy neither records nor blocks them.
@@ -189,8 +244,8 @@ kraflr agent send <session-id-or-unique-name> "a task without waiting"
 kraflr agent inbox
 kraflr agent note "short progress update"
 kraflr agent record --file report.json
-kraflr agent lead --title "..." --path "..." --why "..." --hypothesis "..." --attack "..." --impact "..."
-kraflr agent confirm <lead-id> --proof "..." --control "..."
+kraflr agent lead --title "..." --path "..." --plain "non-expert sentence or two" --why "technical detail" --hypothesis "..." --attack "..." --impact "..."
+kraflr agent confirm <lead-id> --proof "..." --control "..." --severity critical|high|medium|low
 kraflr agent map [--file map.md]
 kraflr agent verification status [test-or-lead-id]
 kraflr agent verification plan <test-id>

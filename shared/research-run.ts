@@ -19,7 +19,10 @@ export interface SavedRepositorySuggestion extends RepositorySuggestion {
 export interface ResearchLead {
   id?: string
   title: string
+  /** The technical explanation: the agent's full write-up with the real finding details. */
   explanation: string
+  /** The plain-English explanation, written for a non-expert reader (a five-year-old-grader style summary). Optional only for leads recorded before this field existed; new leads must supply it. */
+  plainExplanation?: string
   path: string
   startLine: number
   endLine: number

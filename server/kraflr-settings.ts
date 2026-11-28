@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
-interface Settings { burpMcpUrl?: string }
+interface Settings { burpMcpUrl?: string; browserCdpUrl?: string }
 
 const settingsPath = (dataDir: string) => join(dataDir, 'settings.json')
 
@@ -31,4 +31,13 @@ export function writeKraflrSettings(dataDir: string, patch: Settings) {
 export function resolveBurpUrl(dataDir: string): string | undefined {
   const env = process.env.KRAFLR_BURP_MCP_URL?.trim()
   return env || readKraflrSettings(dataDir).burpMcpUrl
+}
+
+/**
+ * The researcher's Chrome DevTools endpoint (the browser they opened with `--remote-debugging-port=9222`).
+ * `KRAFLR_BROWSER_CDP_URL` is the per-launch override; the saved setting is the default and survives restarts.
+ */
+export function resolveBrowserCdpUrl(dataDir: string): string | undefined {
+  const env = process.env.KRAFLR_BROWSER_CDP_URL?.trim()
+  return env || readKraflrSettings(dataDir).browserCdpUrl
 }

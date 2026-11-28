@@ -24,7 +24,7 @@ export PATH
 # Only what an installed Kraflr runs, listed by name so that nothing else in the folder can slip into a release.
 stage="$work/kraflr-agent"
 mkdir -p "$stage/scripts" "$stage/runtime/bin"
-for item in bin cli server shared docs package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc .node-version README.md LICENSE NOTICE; do
+for item in bin cli server shared docs skills package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc .node-version README.md LICENSE NOTICE; do
   cp -R "$root/$item" "$stage/$item"
 done
 cp "$root/scripts/burp-relay.mjs" "$root/scripts/ensure-native-terminal.mjs" "$stage/scripts/"

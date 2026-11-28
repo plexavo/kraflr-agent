@@ -78,7 +78,26 @@ if(command==='--core'){
       result=await rpc.call(sub,id?{...flags,id}:flags)
     }
     else if(sub==='record')result=await rpc.call('record',{text:await scratchFile(args,'record --file report.json',128_000)})
-    else throw new Error('Agent commands: context, team, ask/send <id or name> <message>, inbox, note <message>, map [--file map.md | --text "..."] [--append], lead --title "..." --path "..." [--lines 10-20] --why "..." --hypothesis "..." --attack "..." --impact "..." [--id <lead id>], confirm <lead-id> --proof "..." --control "..." [--proof-file output.txt], kill <lead-id> --tested "..." --reason "..." (or --title "..." --path "..." instead of the ID), record --file report.json, verification <status|plan|prepare|recover|run|retry|docker|report|fail> [saved-id].')
+    else if(sub==='browser'){
+      // `browser tabs` lists the researcher's open authorized tabs; `browser fetch <url>` runs a fetch() inside a tab,
+      // reusing its signed-in cookies. Flags: --method, --header, --body, --body-file, --tab.
+      const operation=args.shift()??'tabs'
+      if(operation==='tabs')result=await rpc.call('browser',{operation:'tabs'})
+      else if(operation==='fetch'){
+        const url=args.shift();if(!url)throw new Error('kraflr agent browser fetch <url> [--method M] [--header "Name: value"] [--body "..." | --body-file file.txt] [--tab <tab-id>]')
+        const headers:Record<string,string>={};let method='GET',body:string|undefined,tab:string|undefined
+        for(let i=0;i<args.length;i++){const arg=args[i]!
+          if(arg==='--method'){method=args[++i]??'GET';continue}
+          if(arg==='--tab'){tab=args[++i];continue}
+          if(arg==='--body'){body=args[++i]??'';continue}
+          if(arg==='--body-file'){body=await scratchFile(['--file',args[++i]??''],'browser fetch <url> --body-file file.txt',16_000);continue}
+          if(arg==='--header'){const value=args[++i]??'',m=/^([^:]+):(.*)$/.exec(value);if(m)headers[m[1]!.trim()]=m[2]!.trim();continue}
+        }
+        result=await rpc.call('browser',{operation:'fetch',url,method,headers,body,tab})
+      }
+      else throw new Error('kraflr agent browser <tabs|fetch> [...]')
+    }
+    else throw new Error('Agent commands: context, team, ask/send <id or name> <message>, inbox, note <message>, map [--file map.md | --text "..."] [--append], lead --title "..." --path "..." [--lines 10-20] --plain "plain-English, non-expert reader" --why "technical" --hypothesis "..." --attack "..." --impact "..." [--id <lead id>], confirm <lead-id> --proof "..." --control "..." --severity critical|high|medium|low [--proof-file output.txt], kill <lead-id> --tested "..." --reason "..." (or --title "..." --path "..." instead of the ID), record --file report.json, browser <tabs|fetch <url> [--method M] [--header "Name: value"] [--body "..." | --body-file file.txt] [--tab <tab-id>]>, verification <status|plan|prepare|recover|run|retry|docker|report|fail> [saved-id].')
     console.log(JSON.stringify(result,null,2))
   }finally{rpc.close()}
 }else{

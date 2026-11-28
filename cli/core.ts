@@ -2,6 +2,7 @@ import { createServer, type Socket } from 'node:net'
 import { randomBytes, createHash, timingSafeEqual, randomUUID } from 'node:crypto'
 import { mkdir, writeFile, unlink, chmod,realpath } from 'node:fs/promises'
 import { join, resolve, isAbsolute } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { openStore, StoreError } from '../server/db.ts'
 import { acquireWorkspaceLock } from '../server/workspace-lock.ts'
@@ -27,9 +28,13 @@ import{createSurfaceMap}from'../server/surface-map.ts'
 import{createLeadActions}from'./lead-actions.ts'
 import{createReplay}from'../server/replay.ts'
 import{checkGatewayStatus}from'../server/mcp-gateway-status.ts'
-import{resolveBurpUrl,writeKraflrSettings}from'../server/kraflr-settings.ts'
+import{checkBrowserStatus}from'../server/browser-status.ts'
+import{createBrowserBridge}from'../server/browser-bridge.ts'
+import{resolveBurpUrl,resolveBrowserCdpUrl,writeKraflrSettings}from'../server/kraflr-settings.ts'
 import{createSemgrepScan}from'../server/semgrep-scan.ts'
-import{parseWebTargets}from'../shared/web-scope.ts'
+import{loadSkills}from'../server/skills.ts'
+import{skillMessage}from'../shared/skills.ts'
+import{inWebScope,parseWebTargets}from'../shared/web-scope.ts'
 
 export async function runCore(dataDir: string) {
   dataDir = resolve(dataDir); await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -68,6 +73,10 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
   const attached=new Map<string,Socket>(),sizes=new Map<string,{cols:number;rows:number}>()
   const progress=new Map<string,{text:string;at:string}>()
   const reminders=createRecordingReminders(store)
+  // Skills: bundled ones ship with the release; `<dataDir>/skills` lets the researcher add or override their own. The researcher-visible list reads from both and the user folder wins on a name clash.
+  const bundledSkills=fileURLToPath(new URL('../skills/',import.meta.url)),userSkills=join(dataDir,'skills')
+  // Browser bridge: connects to the researcher's own Chrome via CDP. The URL is resolved live so saving a new one takes effect without a restart.
+  const browser=createBrowserBridge(()=>resolveBrowserCdpUrl(dataDir))
   let closing = false
   const owner = (supplied: unknown) => typeof supplied === 'string' && supplied.length === token.length && timingSafeEqual(Buffer.from(supplied), Buffer.from(token))
   const inject = async (method: string, url: string, payload?: unknown) => {
@@ -153,6 +162,39 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
               } else if (request.method === 'kill') {
                 result=killLead(store,agent,params,text=>native.redact(agent.id,text))
                 reminders.recorded(agent.id)
+              } else if (request.method === 'browser') {
+                const panel=store.readPanel(agent.panelId)
+                if(panel.type!=='web')throw new StoreError(409,'The browser bridge is available on web application panels only.')
+                if(!browser.configured())throw new StoreError(409,'The browser bridge is not configured. The researcher sets its URL in Kraflr (Tools tab → Set browser CDP URL).')
+                const targets=parseWebTargets(panel.scopeHistory[0]?.webTargets??'').targets
+                const operation=params.operation
+                if(operation==='tabs'){
+                  const tabs=await browser.listTabs()
+                  // Only authorised tabs are visible to agents, so a signed-in tab on an unrelated site is never exposed.
+                  const authorized=tabs.filter(tab=>{try{return inWebScope(targets,new URL(tab.url))}catch{return false}}).map(tab=>({id:tab.id,title:tab.title,url:tab.url}))
+                  traffic.append({panelId:agent.panelId,agentId:agent.id,agent:agent.label,kind:'command',text:`browser tabs → ${authorized.length} authorised tab(s)`})
+                  result={tabs:authorized}
+                }else if(operation==='fetch'){
+                  const requested=typeof params.url==='string'?params.url.trim():''
+                  if(!requested)throw new StoreError(400,'browser fetch <url>')
+                  let parsed:URL;try{parsed=new URL(requested)}catch{throw new StoreError(400,'That is not a valid absolute URL.')}
+                  if(!inWebScope(targets,parsed))throw new StoreError(403,'That URL is outside the authorized targets.')
+                  const tabs=(await browser.listTabs()).filter(tab=>{try{return inWebScope(targets,new URL(tab.url))}catch{return false}})
+                  if(!tabs.length)throw new StoreError(409,'No authorized tab is open in the browser right now.')
+                  const picked=typeof params.tab==='string'&&params.tab?tabs.find(tab=>tab.id===params.tab):tabs[0]
+                  if(!picked)throw new StoreError(409,'That tab is not open, or it is not an authorized target.')
+                  const method=typeof params.method==='string'&&/^[A-Z]{3,8}$/.test(params.method.toUpperCase())?params.method.toUpperCase():'GET'
+                  const headers:Record<string,string>={}
+                  if(params.headers&&typeof params.headers==='object'&&!Array.isArray(params.headers)){
+                    for(const[name,value]of Object.entries(params.headers as Record<string,unknown>)){
+                      if(typeof value!=='string'||!/^[A-Za-z0-9!#$%&'*+\-.^_`|~]{1,80}$/.test(name))continue
+                      headers[name]=value.slice(0,2000)
+                    }
+                  }
+                  const body=typeof params.body==='string'?params.body.slice(0,128_000):undefined
+                  traffic.append({panelId:agent.panelId,agentId:agent.id,agent:agent.label,kind:'command',text:`browser fetch ${method} ${requested.slice(0,500)}`})
+                  result=await browser.fetchInTab({tabId:picked.id,url:requested,method,headers,body})
+                }else throw new StoreError(400,'browser <tabs|fetch>')
               } else if (request.method === 'record') {
                 if (typeof params.text !== 'string' || params.text.length > 128_000) throw new StoreError(400, 'Provide a bounded structured report.')
                 const text=native.redact(agent.id,params.text),parsed = report(text)
@@ -177,10 +219,36 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
                 writeKraflrSettings(dataDir,{burpMcpUrl:url})
                 result={url:resolveBurpUrl(dataDir)??''}
               }
+              else if(request.method==='browser-status'){result=await checkBrowserStatus(resolveBrowserCdpUrl(dataDir))}
+              else if(request.method==='browser-url'){result={url:resolveBrowserCdpUrl(dataDir)??'',fromEnv:Boolean(process.env.KRAFLR_BROWSER_CDP_URL?.trim())}}
+              else if(request.method==='set-browser-url'){
+                if(typeof params.url!=='string')throw new StoreError(400,'Give a browser CDP URL, or leave it blank to clear it.')
+                const url=params.url.trim()
+                if(url){try{const parsed=new URL(url);if(!['http:','https:'].includes(parsed.protocol))throw new Error()}catch{throw new StoreError(400,'That is not a valid http(s) URL.')}}
+                writeKraflrSettings(dataDir,{browserCdpUrl:url})
+                result={url:resolveBrowserCdpUrl(dataDir)??''}
+              }
+              else if(request.method==='skills'){
+                // Skills injected into an agent are messages from the researcher the agent is asked to apply from now on; the list is read lazily so a new file in <dataDir>/skills appears without a restart.
+                const skills=await loadSkills(bundledSkills,userSkills)
+                result={skills:skills.map(skill=>({id:skill.id,name:skill.name,description:skill.description}))}
+              }
+              else if(request.method==='inject-skill'){
+                if(typeof params.panel!=='string'||typeof params.agentId!=='string'||typeof params.skillId!=='string')throw new StoreError(400,'Choose a skill and an agent.')
+                const skills=await loadSkills(bundledSkills,userSkills)
+                const skill=skills.find(item=>item.id===params.skillId)
+                if(!skill)throw new StoreError(404,'That skill is no longer in the library.')
+                const panel=store.readPanel(params.panel)
+                const agent=native.terminals.list().find(item=>item.id===params.agentId&&item.panelId===params.panel&&item.state==='running'&&item.chat)
+                if(!agent)throw new StoreError(409,'That agent is not running in this panel.')
+                if(agent.scopeVersion!==panel.scopeVersion)throw new StoreError(409,'This agent is on an older scope and will not receive a skill until the scope matches.')
+                delivery.send({panelId:params.panel,scopeVersion:panel.scopeVersion,to:agent.id,key:`skill:${skill.id}:${Date.now()}`,from:'Researcher',objective:`Skill injected: ${skill.name}`,task:`Apply the ${skill.name} skill from now on`,
+                  waiting:`Waiting for ${agent.label} to acknowledge the ${skill.name} skill`,done:`${agent.label} acknowledged the ${skill.name} skill`,failed:`Injecting ${skill.name} did not finish`,doneResult:'Skill acknowledged',
+                  text:skillMessage(skill)})
+                result={injected:true,skill:skill.id,agent:agent.label}
+              }
               else if(request.method==='challenge'){if(typeof params.panel!=='string'||typeof params.leadId!=='string'||(params.who!==undefined&&!['child','parent'].includes(params.who)))throw new StoreError(400,'Choose a lead.');result=leadActions.challenge(params.panel,params.leadId,params.who==='parent'?'parent':'child',typeof params.agentId==='string'?params.agentId:undefined)}
-              else if(request.method==='verify-lead'){if(typeof params.panel!=='string'||typeof params.leadId!=='string'||(params.who!==undefined&&!['child','parent'].includes(params.who)))throw new StoreError(400,'Choose a lead.');result=leadActions.verify(params.panel,params.leadId,params.who==='child'?'child':'parent',typeof params.agentId==='string'?params.agentId:undefined)}
               else if(request.method==='variants'){if(typeof params.panel!=='string'||typeof params.leadId!=='string'||!['child','parent'].includes(params.who))throw new StoreError(400,'Choose a Finding and who hunts.');result=leadActions.variants(params.panel,params.leadId,params.who,typeof params.agentId==='string'?params.agentId:undefined)}
-              else if(request.method==='poc'){if(typeof params.panel!=='string'||typeof params.leadId!=='string')throw new StoreError(400,'Choose a Finding.');result=leadActions.generatePoc(params.panel,params.leadId,undefined,typeof params.agentId==='string'?params.agentId:undefined)}
               else if(request.method==='replay-cross-account'){
                 if(typeof params.panel!=='string'||typeof params.entryId!=='string'||typeof params.header!=='string'||typeof params.value!=='string')throw new StoreError(400,'Choose a request, a header to swap and the other account\'s value.')
                 result=await replay.crossAccount(params.panel,params.entryId,params.header,params.value)

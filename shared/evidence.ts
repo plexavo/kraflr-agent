@@ -9,6 +9,10 @@ export type EvidenceTag = typeof evidenceTags[number]
 export const evidenceTagLabels: Record<EvidenceTag, string> = {
   general: 'General', lead: 'Lead', killed_lead: 'Killed Lead', finding: 'Finding',
 }
+/** Severity, chosen when a lead moves to Findings. Not CVSS — one of four buckets the researcher's own triage reads at a glance. */
+export const severities = ['critical', 'high', 'medium', 'low'] as const
+export type Severity = typeof severities[number]
+export const severityLabels: Record<Severity, string> = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' }
 export interface EvidencePage {
   leads: EvidenceSummary[]
   more: boolean
@@ -25,6 +29,7 @@ export interface EvidenceSummary {
   scopeVersion: number
   status: LeadStatus
   tag: EvidenceTag
+  severity?: Severity | null
   createdAt: string
 }
 
@@ -39,6 +44,7 @@ export interface LeadReview {
   nextAction: string
   savedAt: string
   tag?: EvidenceTag | null
+  severity?: Severity | null
 }
 
 /** How the note of a Finding an agent confirmed itself begins, so it is never shown as the researcher's own acceptance. */
@@ -54,6 +60,15 @@ export function confirmationNote(reviews: LeadReview[]) {
 }
 
 export type SaveLeadReview = Omit<LeadReview, 'version' | 'savedAt'> & { expectedVersion: number }
+
+/** The severity of a Finding is carried on the review that moved it there, from the researcher's manual acceptance or the agent's `kraflr agent confirm --severity`. */
+export function findingSeverity(reviews: LeadReview[]): Severity | undefined {
+  for (const review of reviews) {
+    if (review.tag !== 'finding') return undefined
+    if (review.severity) return review.severity
+  }
+  return undefined
+}
 
 export interface EvidenceLead extends EvidenceSummary, Omit<ResearchLead, 'id'> {
   runId: string

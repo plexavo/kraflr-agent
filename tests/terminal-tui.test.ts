@@ -42,20 +42,30 @@ test('on-demand in-app terminal panes route native input, keep approvals visible
   await until('FOLLOW THE EVIDENCE');await until('Review approval');assert.match(current(),/4\/4 Agents active/)
   assert.equal(await readFile(log,'utf8').catch(()=>''),'')
   terminal.write('nqa12345\x02\x10');await delay(200);assert.match(current(),/FOLLOW THE EVIDENCE/);assert.equal(ended,false)
-  await click('Interface QA');await until('Native CLI 3');assert.match(current(),/Parent console \/ Parent/);assert.match(current(),/Ready worker \/ Child/);assert.match(current(),/Cline needs permission/)
-  const layout=()=>{const lines=current().split('\n'),title=lines[1]!,side=cols>=110?23:20;assert.equal(title.slice(side).trim(),'INTERFACE QA','Centered title is in the workspace header');assert.ok(Math.abs(title.indexOf('INTERFACE QA')-(side+(cols-side-'INTERFACE QA'.length)/2))<1);assert.ok(lines[2]!.includes('4/4 Agents active'));assert.equal(lines.findIndex(line=>line.slice(0,side).includes('Leads')),rows-6);assert.ok(lines[5]!.endsWith('┐'),'Agent panes reach the right edge');assert.ok(lines[rows-2]!.endsWith('┘'),'Agent panes reach the last workspace row');assert.ok(lines[6]!.includes('Native CLI 0'),'Panes start directly below the toolbar')}
+  await click('Interface QA');await until('Native CLI 0');assert.match(current(),/Parent console \/ Parent/);assert.match(current(),/Ready worker \/ Child/);assert.match(current(),/Review approval/)
+  // Only paneIndex 0's content is drawn in the centre; the right-side "THIS PANEL" strip lists the other agents and jumping to one swaps the centre pane.
+  await click('Ready worker');await until('Native CLI 3');await click('Parent console');await until('Native CLI 0')
+  const layout=()=>{const lines=current().split('\n'),title=lines[1]!,side=cols>=110?23:20
+    // The right-side "THIS PANEL" strip only appears on wider terminals (≥100 cols with a sidebar); the center shrinks for it.
+    const rightSide=cols>=100?28:0,centerW=cols-side-rightSide
+    assert.equal(title.slice(side,cols-rightSide).trim(),'INTERFACE QA','Centered title is in the workspace header')
+    assert.ok(Math.abs(title.indexOf('INTERFACE QA')-(side+(centerW-'INTERFACE QA'.length)/2))<1)
+    assert.ok(lines[2]!.includes('4/4 Agents active'));assert.equal(lines.findIndex(line=>line.slice(0,side).includes('Findings')),rows-7);assert.ok(lines[5]!.slice(side,cols-rightSide).trimEnd().endsWith('┐'),'Agent panes reach the right edge of the center');assert.ok(lines[rows-2]!.slice(side,cols-rightSide).trimEnd().endsWith('┘'),'Agent panes reach the last workspace row');assert.ok(/Native CLI \d/.test(lines[6]!),'Panes start directly below the toolbar')}
   layout();assert.ok(output.includes(terminalBackground.enter))
   assert.doesNotMatch(current(),/Open terminal|Add agent|Send Esc to CLI|Research prompt/)
   await click('Native CLI 0');terminal.write('input for parent');await delay(120);terminal.write('\x1b');await delay(100);terminal.write('\x03');await delay(120)
   let received=(await readFile(log,'utf8')).trim().split('\n').map(line=>JSON.parse(line))
   assert.ok(received.some(item=>item.id==='agent-0'&&item.text==='input for parent'))
   assert.ok(received.some(item=>item.text==='\x1b'));assert.ok(received.some(item=>item.text==='\x03'))
-  await click('Native CLI 2');terminal.write('input for worker');await delay(120)
+  // Switch to agent 2 by clicking its sidebar entry, then type in the pane. The sidebar row focuses the pane and enters native input in one click.
+  await click('Active worker');await until('Native CLI 2');terminal.write('input for worker');await delay(120)
   received=(await readFile(log,'utf8')).trim().split('\n').map(line=>JSON.parse(line));assert.ok(received.some(item=>item.id==='agent-2'&&item.text==='input for worker'))
-  await tab('Leads');terminal.write('must not reach agents');await delay(120);assert.doesNotMatch(await readFile(log,'utf8'),/must not reach/)
-  await tab('Agents');await click('Agent controls');await until('Agent controls');assert.doesNotMatch(current(),/Make focused agent parent/);terminal.write('\x1b');await delay(200)
+  await tab('Findings');terminal.write('must not reach agents');await delay(120);assert.doesNotMatch(await readFile(log,'utf8'),/must not reach/)
+  // Clicking the active tab toggles it off: the center returns to the agent panes without needing a dedicated "Agents" tab.
+  await tab('Findings');await until('Native CLI')
+  await tab('Agent controls');await until('Agent controls');assert.doesNotMatch(current(),/Make focused agent parent/);await tab('Agent controls');await until('Native CLI')
   await click('Approvals');await until('Agent attention');assert.match(current(),/Permission worker/)
-  terminal.write('\x1b');await delay(200);for(const [w,h]of[[120,34],[75,25]]){cols=w!;rows=h!;screen.resize(cols,rows);terminal.resize(cols,rows);await delay(500);await until('Native CLI 3');try{layout()}catch(error){throw Error(`Layout at ${cols}x${rows}: ${error}\n${current()}`)}await tab('Leads');assert.match(current(),/No items in this category/);await tab('Agents');await until('Native CLI 3')}
+  terminal.write('\x1b');await delay(200);for(const [w,h]of[[120,34],[75,25]]){cols=w!;rows=h!;screen.resize(cols,rows);terminal.resize(cols,rows);await delay(500);await until('Native CLI');try{layout()}catch(error){throw Error(`Layout at ${cols}x${rows}: ${error}\n${current()}`)}await tab('Findings');assert.match(current(),/No items in this category/);await tab('Findings');await until('Native CLI')}
   terminal.write('\x1b');await delay(250);await click('New session');await until('Four agents are active.');assert.doesNotMatch(current(),/Start a native agent/)
   await click('Detach');for(let i=0;i<80&&!ended;i++)await delay(60);assert.equal(ended,true);assert.ok((await readFile(log+'.appearance','utf8')).trim().split('\n').map(line=>JSON.parse(line)).some(text=>text.includes(terminalBackground.restore('rgb:0c0c/0c0c/0c0c'))),'Restore the captured host background on detach')
  }finally{if(!ended)terminal.kill();screen.dispose();const target=resolve(folder),offset=relative(await realpath(tmpdir()),target);assert.ok(offset.startsWith('kraflr-tui-qa-')&&!offset.includes('..'));await rm(target,{recursive:true,force:true})}

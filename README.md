@@ -58,7 +58,7 @@ You also need `git`. Docker, Semgrep and Burp Suite are optional. On a minimal s
 <table>
 <tr>
 <td width="50%"><b>Leads</b><br>Every open hypothesis, as an agent records it.</td>
-<td width="50%"><b>Verify, challenge, or accept</b><br>You decide what happens to a lead next.</td>
+<td width="50%"><b>Challenge or accept</b><br>You decide what happens to a lead next.</td>
 </tr>
 <tr>
 <td><a href="docs/images/leads.png"><img src="docs/images/leads.png"></a></td>
@@ -84,7 +84,11 @@ You also need `git`. Docker, Semgrep and Burp Suite are optional. On a minimal s
 
 ## Leads and Findings
 
-A lead becomes a Finding when an agent confirms it with proof and a control case, an approved Docker test reproduces it, or you accept it yourself. An agent moves a lead it tested and ruled out to Killed leads with its reason, and you can reopen it. Claude Code sessions are reminded to keep these records current.
+A lead becomes a Finding when an agent confirms it with proof, a control case and a severity (Critical / High / Medium / Low), or you accept it yourself with your own severity. An agent moves a lead it tested and ruled out to Killed leads with its reason, and you can reopen it. Claude Code sessions are reminded to keep these records current.
+
+## Skills
+
+Open the **Skills** tab for a library of short written instructions you can inject into any live agent — a discipline nudge, a severity rubric, a reminder to check prior advisories, anything. Each is a `.md` file; Kraflr ships a starter set and you can drop your own into the data folder's `skills/` directory. See the [guide](docs/guide.md#skills-short-instructions-you-push-into-any-live-agent) for the format.
 
 > [!IMPORTANT]
 > Kraflr does not check an agent's proof. Read it before you report a Finding.

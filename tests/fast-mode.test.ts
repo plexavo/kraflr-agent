@@ -14,7 +14,7 @@ function setup(type: 'source' | 'web' = 'web') {
   const agent: AgentTerminalInfo = { id: randomUUID(), panelId: panel.id, kind: 'claude', mode: 'terminal', label: 'Parent', parent: true, state: 'running', chat: true, scopeVersion: 1, startedAt: 'now', exitCode: null }
   return { store, panel, agent }
 }
-const full = { title: 'SSRF in the importer', path: 'POST /api/import', why: 'The url field is fetched server-side. Reproduced live: the response contained the metadata page.', hypothesis: 'The importer fetches any URL the caller supplies.', attack: 'Any logged-in user posts an internal URL to /api/import.', impact: 'Internal services and cloud metadata become reachable.' }
+const full = { title: 'SSRF in the importer', path: 'POST /api/import', plain: 'The site pulls URLs the user hands it, so a logged-in user can trick the server into fetching private internal pages.', why: 'The url field is fetched server-side. Reproduced live: the response contained the metadata page.', hypothesis: 'The importer fetches any URL the caller supplies.', attack: 'Any logged-in user posts an internal URL to /api/import.', impact: 'Internal services and cloud metadata become reachable.' }
 
 test('an agent records a lead with one command while it keeps working, and the lead lands in the Leads tab as a lead, not a Finding', () => {
   const { store, panel, agent } = setup()
@@ -31,7 +31,8 @@ test('an agent records a lead with one command while it keeps working, and the l
 
 test('a lead names exactly what is missing or too thin, and bad line ranges are refused', () => {
   const { store, agent } = setup('source')
-  assert.throws(() => recordLead(store, agent, { title: 'x' }), /needs --path, --why, --hypothesis, --attack, --impact/)
+  assert.throws(() => recordLead(store, agent, { title: 'x' }), /needs --path, --plain, --why, --hypothesis, --attack, --impact/)
+  assert.throws(() => recordLead(store, agent, { ...full, plain: 'too short' }), /--plain must be at least 30 characters/)
   assert.throws(() => recordLead(store, agent, { ...full, attack: 'too short' }), /--attack must be at least 12 characters/)
   assert.throws(() => recordLead(store, agent, { ...full, lines: 'ten' }), /--lines must look like/)
   assert.throws(() => recordLead(store, agent, { ...full, lines: '1-900' }), /not valid/)
