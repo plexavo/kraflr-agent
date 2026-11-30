@@ -1,19 +1,24 @@
 #!/bin/sh
-# Builds dist/kraflr-agent-linux-x64.tar.gz and its checksum: the application, its production dependencies with node-pty compiled for this
+# Builds dist/kraflr-agent-linux-<arch>.tar.gz and its checksum: the application, its production dependencies with node-pty compiled for this
 # system, and the Node.js runtime named in .node-version. Build on the oldest Linux the release has to support (the workflow uses Ubuntu 22.04).
-# Needs curl, tar, xz, sha256sum, Python 3, make and a C++ compiler.
+# Arch is detected from `uname -m` (x86_64 → x64, aarch64 → arm64). Needs curl, tar, xz, sha256sum, Python 3, make and a C++ compiler.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 node_version=$(tr -d ' \r\n' < "$root/.node-version")
 pnpm_version=$(sed -n 's/.*"packageManager": *"pnpm@\([0-9.]*\)".*/\1/p' "$root/package.json")
-[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || { echo "Build the release on Linux x86_64." >&2; exit 1; }
+[ "$(uname -s)" = Linux ] || { echo "Build the release on Linux." >&2; exit 1; }
+case "$(uname -m)" in
+  x86_64) arch=x64 ;;
+  aarch64) arch=arm64 ;;
+  *) echo "Build the release on Linux x86_64 or aarch64 (got $(uname -m))." >&2; exit 1 ;;
+esac
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # The official runtime, checked against the checksum list Node.js publishes with it.
-node_name="node-v$node_version-linux-x64"
+node_name="node-v$node_version-linux-$arch"
 curl -fsSL --retry 3 -o "$work/$node_name.tar.xz" "https://nodejs.org/dist/v$node_version/$node_name.tar.xz"
 curl -fsSL --retry 3 -o "$work/SHASUMS256.txt" "https://nodejs.org/dist/v$node_version/SHASUMS256.txt"
 (cd "$work" && grep " $node_name.tar.xz\$" SHASUMS256.txt | sha256sum -c -)
@@ -41,7 +46,7 @@ cp "$work/$node_name/LICENSE" "$stage/runtime/LICENSE"
 "$stage/runtime/bin/node" "$stage/bin/kraflr.mjs" --help >/dev/null
 
 mkdir -p "$root/dist"
-asset=kraflr-agent-linux-x64.tar.gz
+asset=kraflr-agent-linux-$arch.tar.gz
 tar -czf "$root/dist/$asset" -C "$work" kraflr-agent
 (cd "$root/dist" && sha256sum "$asset" > "$asset.sha256")
 echo "Built dist/$asset ($(du -h "$root/dist/$asset" | cut -f1))"

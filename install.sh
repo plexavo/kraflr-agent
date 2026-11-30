@@ -22,7 +22,8 @@ main() {
   [ "$(uname -s)" = Linux ] || fail "this installer supports Linux and WSL2. On other systems, run Kraflr from source (see the README)."
   case "$(uname -m)" in
     x86_64 | amd64) arch=x64 ;;
-    *) fail "releases are built for x86_64 only. On $(uname -m), run Kraflr from source (see the README)." ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *) fail "releases are built for x86_64 and arm64 only. On $(uname -m), run Kraflr from source (see the README)." ;;
   esac
   libc=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}') || libc=
   [ -n "$libc" ] || fail "a glibc-based Linux is needed; Alpine and other musl systems are not supported."
