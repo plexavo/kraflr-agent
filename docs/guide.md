@@ -280,6 +280,14 @@ The data folder is `%LOCALAPPDATA%/Kraflr/data` on Windows and `$XDG_STATE_HOME/
 
 Scratch folders and task checkpoints live in `<data>/agent-terminals`. Prepared source, labs and exported briefs live under the scope's workspace. Native CLI histories and credentials stay in each CLI's own storage. Settings that are not tied to a panel, such as the saved Burp MCP URL, live in `<data>/settings.json`.
 
+### Deleting research and removing Kraflr
+
+`kraflr delete <name or ID>` removes one panel: its database records, saved sessions and their scratch folders, traffic log, attack-surface map, and `<workspace>/.kraflr/<panel-id>` (prepared source and labs) in every workspace its scope has used. `kraflr delete all panels` does this for every panel and keeps `settings.json` and your `skills/`. Both show what will be removed and ask you to type the panel name, or `delete all`. A workspace that is unavailable, or a managed folder that is a link, is listed and left alone.
+
+`kraflr upgrade` compares your version with the latest GitHub release and runs that release's installer, which verifies the checksum and keeps the previous app in `app.previous`. `kraflr uninstall` removes the app and the commands that start it. `--purge` also deletes the data folder's Kraflr files and every panel's files; anything else you put in that folder stays.
+
+All of these refuse while agents are running, stop an idle runtime first, and act only on the data folder in use. They do not run inside agent sessions or without an interactive terminal. That prevents accidents; agents still run under your user account, not in a sandbox.
+
 ## Running under WSL2 or another Linux terminal
 
 Keep research workspaces on the Linux filesystem, not under `/mnt/c/...`: file permissions and speed are correct there. You need:
@@ -349,6 +357,6 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-The workflow tests the code, builds `kraflr-agent-linux-x64.tar.gz` with its own Node.js, installs it once to check it and attaches it to the release. Running the workflow by hand does the same without publishing.
+The workflow tests the code, builds `kraflr-agent-linux-x64.tar.gz` and `kraflr-agent-linux-arm64.tar.gz` with their own Node.js, installs each once to check it and attaches them to the release. Running the workflow by hand does the same without publishing.
 
 The installer accepts `KRAFLR_VERSION` (a given release), `KRAFLR_INSTALL_DIR`, `KRAFLR_BIN_DIR` and `KRAFLR_RELEASE_URL` (a folder holding a locally built release).

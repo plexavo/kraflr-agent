@@ -537,6 +537,24 @@ export function openStore(filename: string) {
     },
     listPanels: () => list.all() as unknown as Panel[],
     readPanel,
+    /** Permanently remove one panel and every row that belongs to it. Files on disk are the caller's job. */
+    deletePanel(id: string) {
+      database.exec('PRAGMA secure_delete = ON')
+      transaction(database, () => {
+        readPanel(id)
+        // Foreign keys are checked at commit, so tables can be cleared in any order, including ones added by later migrations.
+        database.exec('PRAGMA defer_foreign_keys = ON')
+        const tables = database.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map((row) => String(row.name))
+        for (const table of tables) {
+          if (database.prepare(`PRAGMA table_info("${table}")`).all().some((column) => column.name === 'panelId')) {
+            database.prepare(`DELETE FROM "${table}" WHERE panelId = ?`).run(id)
+          }
+        }
+        database.prepare('DELETE FROM panels WHERE id = ?').run(id)
+      })
+      // Deleted research should not linger in the write-ahead log.
+      database.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    },
     saveCheckout(checkout: RepositoryCheckout) {
       return transaction(database, () => {
         const scope = readSourceScope(checkout.panelId, checkout.scopeVersion)

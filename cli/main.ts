@@ -34,7 +34,11 @@ function nativeTerminalProblem(){
 if(command==='--core'){
   const{runCore}=await import('./core.ts');await runCore(dataDir)
 }else if(command==='--help'||command==='help'||command==='-h'){
-  console.log('Kraflr — terminal-first security research\n\n  kraflr                  Open the terminal workspace\n  kraflr attach ID         Open an existing agent in this terminal\n  kraflr status           Runtime and active agents (JSON)\n  kraflr panels           List research panels\n  kraflr doctor           Check runtime, agents and platform\n  kraflr stop             Stop this workspace runtime and agents\n  kraflr install          Install per-user command shims\n  kraflr --data-dir PATH  Choose a separate data directory\n\nInside the workspace: click controls, or use Tab and Enter.\nAgents run in independent panes inside Kraflr. Click a pane to type; click navigation to return to controls.\nNative panes run your installed OpenCode, Cline and Claude Code with their own sign-ins.\nNo browser is required. Four live agents maximum.\n')
+  console.log('Kraflr — terminal-first security research\n\n  kraflr                  Open the terminal workspace\n  kraflr attach ID         Open an existing agent in this terminal\n  kraflr status           Runtime and active agents (JSON)\n  kraflr panels           List research panels (--json for the full records)\n  kraflr delete NAME      Delete one research panel by name or ID\n  kraflr delete all panels  Delete every research panel\n  kraflr doctor           Check runtime, agents and platform\n  kraflr stop             Stop this workspace runtime and agents\n  kraflr install          Install per-user command shims\n  kraflr upgrade          Install the latest release (Linux and WSL2)\n  kraflr uninstall        Remove Kraflr, keeping data (--purge deletes it too)\n  kraflr --version        Print the installed version\n  kraflr --data-dir PATH  Choose a separate data directory\n\nInside the workspace: click controls, or use Tab and Enter.\nAgents run in independent panes inside Kraflr. Click a pane to type; click navigation to return to controls.\nNative panes run your installed OpenCode, Cline and Claude Code with their own sign-ins.\nNo browser is required. Four live agents maximum.\n')
+}else if(command==='--version'||command==='-v'||command==='version'){
+  const{packageVersion}=await import('./maintenance.ts');console.log(await packageVersion(root))
+}else if(command==='delete'||command==='upgrade'||command==='uninstall'){
+  const{runMaintenance}=await import('./maintenance.ts');await runMaintenance(command,args,{root,dataDir})
 }else if(command==='install'){
   const{install}=await import('./install.ts');console.log(await install(root))
 }else if(command==='agent'){
@@ -122,7 +126,11 @@ if(command==='--core'){
     else if(command==='attach'){try{if(!args[0])throw new Error('Use kraflr attach SESSION_ID.');const{attachTerminal}=await import('./attach.ts');await attachTerminal(rpc,args[0])}finally{rpc.close()}}
     else try{
       if(command==='status')console.log(JSON.stringify({runtime:await rpc.call('ping'),agents:await rpc.call('api',{path:'/api/agents/sessions'})},null,2))
-      else if(command==='panels')console.log(JSON.stringify(await rpc.call('api',{path:'/api/panels'}),null,2))
+      else if(command==='panels'){
+        const panels=await rpc.call('api',{path:'/api/panels'})
+        if(args.includes('--json'))console.log(JSON.stringify(panels,null,2))
+        else{const{panelTable}=await import('./panels.ts');console.log(panelTable(panels,await rpc.call('api',{path:'/api/agents/sessions'})))}
+      }
       else if(command==='stop')console.log(JSON.stringify(await rpc.call('stop')))
       else throw new Error('Unknown command. Use kraflr --help.')
     }finally{rpc.close()}

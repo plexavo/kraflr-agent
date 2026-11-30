@@ -33,7 +33,7 @@ Kraflr runs no model of its own. Each agent CLI uses its own sign-in.
 
 ## Install
 
-For Linux x86_64 and WSL2 (Ubuntu 22.04, Debian 12 or newer).
+For Linux x86_64 and arm64, including WSL2 (Ubuntu 22.04, Debian 12 or newer).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/plexavo/kraflr-agent/main/install.sh | sh
@@ -101,16 +101,24 @@ Open the **Skills** tab for a library of short written instructions you can inje
 > [!TIP]
 > With Burp on Windows and Kraflr in WSL, agents connect through a small relay: Burp stays on port `9876` and Kraflr uses `9877`. Follow the [setup steps](docs/guide.md#burp-suite-on-windows-kraflr-in-wsl).
 
-## Update and remove
+## Commands
 
-To update, run `kraflr stop`, then the install command again. To remove Kraflr:
+| Command | What it does |
+| --- | --- |
+| `kraflr panels` | Lists your research panels. Add `--json` for the full records. |
+| `kraflr delete "My panel"` | Deletes one panel, by name or ID. |
+| `kraflr delete all panels` | Deletes every panel. Settings and your skills stay. |
+| `kraflr upgrade` | Installs the latest release. Your data is not changed. |
+| `kraflr uninstall` | Removes Kraflr and keeps your data. |
+| `kraflr uninstall --purge` | Removes Kraflr and your data. |
+| `kraflr --version` | Prints the installed version. |
 
-```sh
-kraflr stop
-rm -rf ~/.local/share/kraflr ~/.local/bin/kraflr
-```
+> [!CAUTION]
+> Deleting cannot be undone. A deleted panel loses its scope, leads, findings, saved sessions, traffic log, map and its `.kraflr` folder in the workspace. Reports you exported and the chat history each agent CLI keeps are not touched.
 
-Your research data stays in `~/.local/state/Kraflr`.
+`delete`, `upgrade` and `uninstall` ask in your own terminal and do not run inside an agent session. Stop running agents first. `upgrade` and `uninstall` work on an installed Linux or WSL2 release.
+
+On 1.3.0 or earlier, run the install command once more to get `kraflr upgrade`. Your data stays in `~/.local/state/Kraflr`.
 
 ## Run from source
 
