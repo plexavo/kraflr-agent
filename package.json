@@ -1,6 +1,6 @@
 {
   "name": "kraflr-agent",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "private": true,
   "description": "A terminal workspace for authorized security research with Claude Code, OpenCode and Cline.",
   "license": "Apache-2.0",

@@ -26,7 +26,7 @@ const hopByHop = new Set(['proxy-authorization', 'proxy-connection', 'proxy-auth
  * agent's own connectivity never depends on the proxy, and a tunnel to one of them is never recorded or refused.
  */
 export const infrastructureHosts = [
-  'api.anthropic.com', 'anthropic.com', 'claude.ai', 'claude.com', 'openai.com', 'openrouter.ai', 'googleapis.com', 'google.com', 'cline.bot', 'opencode.ai', 'models.dev', 'sst.dev',
+  'api.anthropic.com', 'anthropic.com', 'claude.ai', 'claude.com', 'openai.com', 'oaistatic.com', 'oaiusercontent.com', 'chatgpt.com', 'openrouter.ai', 'googleapis.com', 'google.com', 'cline.bot', 'opencode.ai', 'models.dev', 'sst.dev',
   'github.com', 'githubusercontent.com', 'npmjs.org', 'npmjs.com', 'pypi.org', 'pythonhosted.org', 'docker.io', 'docker.com', 'ubuntu.com', 'debian.org',
   'golang.org', 'crates.io', 'rust-lang.org', 'sentry.io', 'statsig.com', 'datadoghq.com',
 ]
