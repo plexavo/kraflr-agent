@@ -94,6 +94,9 @@ export function agentEnvironment(kind: AgentKind) {
     'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME',
     // The shell an agent's commands run in, and the Docker engine its own docker commands should reach (for example a non-default socket in WSL).
     'SHELL', 'DOCKER_HOST', 'DOCKER_CONTEXT',
+    // A provider sign-in (for example OpenCode's "Sign in with ChatGPT") tries to open the researcher's own browser on
+    // Linux; without these it has no X11/Wayland display or desktop session to open it on, and fails silently.
+    'DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XAUTHORITY',
   ]
   if (kind === 'cline') allowed.push('CLINE_DIR', 'CLINE_DATA_DIR', 'CLINE_PROVIDER', 'CLINE_MODEL', 'CLINE_API_KEY')
   // Claude Code signs in through its own config folder, so the researcher's subscription login works as it does in any terminal. An ambient

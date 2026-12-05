@@ -58,7 +58,7 @@ export async function runTui(rpc:RpcClient) {
   let skills:SkillSummary[]=[]
   // Copy-text mode: temporarily turns Kraflr's mouse tracking off so the terminal's own text selection and copy shortcut work inside an agent pane. Any keystroke resumes.
   let copyMode=false
-  function enterCopyMode(){if(copyMode)return;copyMode=true;nativeInput=false;menu=undefined;form=undefined;process.stdout.write('\x1b[?1000l\x1b[?1006l');alert('Copy text: click and drag in a pane to select, then your terminal\'s own copy shortcut (Ctrl+Shift+C on Linux and Windows Terminal, Cmd+C on macOS). Press any key here to resume.','info');mark()}
+  function enterCopyMode(){if(copyMode)return;copyMode=true;nativeInput=false;menu=undefined;form=undefined;process.stdout.write('\x1b[?1000l\x1b[?1006l');alert('Copy text: click and drag in a pane to select, then your terminal\'s own copy shortcut (Ctrl+Shift+C on Linux and Windows Terminal, Cmd+C on macOS). Press any key (or Ctrl+\\ again) to resume.','info');mark()}
   function exitCopyMode(){if(!copyMode)return;copyMode=false;process.stdout.write('\x1b[?1000h\x1b[?1006h');alert('Copy text mode ended; mouse is live again.','info');mark()}
   const backgroundReady=new Promise<void>(resolve=>{backgroundReceived=resolve})
   const help=()=>show('Using Kraflr',[
@@ -71,7 +71,7 @@ export async function runTui(rpc:RpcClient) {
     'Verification: agents build the lab on their own. When it is ready a pop-up shows the exact test. Approve it with Parent verification or Child verification; that agent runs the test and marks the lead as a Finding or a killed lead. A chat message is not an approval. If the lab fails, the agent repairs it and asks again; Inform agent prompts it if it has stopped.',
     'Colors: red is an error or a stopped agent, yellow is work in progress, green is a pass or a healthy agent. If an agent hits its usage limit a pop-up offers to hand its saved context to another agent.',
     'A pulsing diamond means review an approval. A question mark means the agent needs an answer. Click the agent to review; indicators never approve a request.',
-    'Copy text from an agent pane: click Select to pause Kraflr\'s mouse tracking, drag in the pane, use your terminal\'s own copy shortcut, then press any key to resume.',
+    'Copy text from an agent pane: click Select, or press Ctrl+\\ from anywhere, to pause Kraflr\'s mouse tracking, drag in the pane, use your terminal\'s own copy shortcut, then press any key to resume.',
     'Detach leaves your agents running. kraflr stop explicitly stops the runtime.',
   ])
   let escapeTimer:ReturnType<typeof setTimeout>|undefined
@@ -623,7 +623,12 @@ export async function runTui(rpc:RpcClient) {
   function route(event:TerminalInputEvent){
     if(event.type==='background'){if(waitingForBackground&&!hostBackground){hostBackground=event.color;backgroundReceived()}return}
     if(event.type==='escape'){if(nativeInput&&!menu&&!form&&chosen())sendNative(chosen()!,'\x1b');else key({name:'escape'});return}
-    if(event.type==='data'){if(nativeInput&&!menu&&!form&&chosen())sendNative(chosen()!,event.text);else for(const item of decoder.feed(event.text))key(item);return}
+    if(event.type==='data'){
+      // A fixed chord to reach Copy mode even when the Select button has no room to draw (a narrow terminal) or a pane has
+      // captured native input: nothing in Claude Code, OpenCode or Cline binds Ctrl+\ by default, so it is always free.
+      if(event.text==='\x1c'){enterCopyMode();return}
+      if(nativeInput&&!menu&&!form&&chosen())sendNative(chosen()!,event.text);else for(const item of decoder.feed(event.text))key(item);return
+    }
     const region=!menu&&!form?regions.find(item=>event.x>=item.rect.x&&event.x<item.rect.x+item.rect.w&&event.y>=item.rect.y&&event.y<item.rect.y+item.rect.h):undefined
     if(region){const pane=screens.get(region.agent.id)!,mouse=pane.screen.terminal.modes.mouseTrackingMode!=='none'
       if(event.button>=64){if(event.pressed){if(mouse)sendNative(region.agent,`\x1b[<${event.button};${event.x-region.rect.x+1};${event.y-region.rect.y+1}M`);else{pane.scroll=Math.max(0,Math.min(pane.screen.terminal.buffer.active.baseY,pane.scroll+(event.button===64?3:-3)));mark()}}return}
