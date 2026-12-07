@@ -4,14 +4,10 @@ import { mkdtemp, rm, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import test from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
 import type { IPty } from 'node-pty'
 import { createAgentTerminals } from '../server/agent-terminals.ts'
 import { openStore } from '../server/db.ts'
-import { buildApp } from '../server/app.ts'
 import { emptyScope } from '../shared/research.ts'
-import type { PanelDetail } from '../shared/research.ts'
-import type { VerificationRecord } from '../shared/verification.ts'
 
 test('scope changes stop only the affected panel’s native agents and block old-scope input and resume', async (t) => {
   const temp = await realpath(tmpdir())
@@ -109,43 +105,4 @@ test('failed managed OpenCode startup cannot fall back to an unmanaged terminal'
   await assert.rejects(terminals.start(store.readPanel(panel.id), { kind: 'opencode', cols: 100, rows: 26 }), /managed API/)
   assert.equal(spawned, false)
   assert.equal(store.listSavedAgents().length, 0)
-})
-
-test('a changed scope cancels an already executing verification and prevents finding acceptance', async (t) => {
-  const store = openStore(':memory:')
-  let executions = 0
-  let cancelled = false
-  const app = buildApp(store, 4317, { verificationRunner: {
-    async available() { return { ready: true, detail: 'Synthetic scope test runner.', image: '' } },
-    async run(_plan, _id, signal, beforeStart) {
-      beforeStart()
-      executions++
-      try { await delay(10_000, undefined, { signal }) }
-      catch (error) { cancelled = signal.aborted; throw error }
-      return { ownerStatus: 200, ownerRecordReturned: true, foreignStatus: 200, foreignRecordReturned: true }
-    },
-  } })
-  t.after(() => app.close())
-  const headers = { host: '127.0.0.1:4317', origin: 'http://127.0.0.1:4317', 'content-type': 'application/json' }
-  const post = (url: string, payload: object) => app.inject({ url, payload, headers, method: 'POST' })
-  const panel = (await post('/api/verification/fixture', {})).json<PanelDetail>()
-  const route = `/api/panels/${panel.id}/verification`
-  const requested = (await post(route, { variant: 'vulnerable' })).json<VerificationRecord>()
-  assert.equal((await post(`${route}/${requested.id}/decision`, { choice: 'approve', note: '', planHash: requested.planHash })).statusCode, 202)
-  assert.equal(executions, 1)
-  const other = store.createPanel({ name: 'Unrelated research', type: 'source' })
-  store.saveScope(other.id, 0, { ...emptyScope, targetName: 'Other', repository: 'https://example.test/other', revision: 'v1' })
-  assert.equal(cancelled, false)
-  const { version: _version, savedAt: _savedAt, ...scope } = panel.scopeHistory[0]!
-  assert.equal((await app.inject({ method: 'PUT', url: `/api/panels/${panel.id}/scope`, headers,
-    payload: { expectedVersion: 1, scope: { ...scope, restrictions: 'Paused for scope review.' } } })).statusCode, 200)
-  for (let attempt = 0; attempt < 30 && store.readTest(panel.id, requested.id).status === 'running'; attempt++) await delay(10)
-  assert.ok(cancelled)
-  const stopped = store.readTest(panel.id, requested.id)
-  assert.equal(stopped.status, 'stale')
-  assert.match(stopped.detail ?? '', /scope changed/)
-  assert.equal(stopped.finding, undefined)
-  assert.equal((await post(`${route}/${requested.id}/finding`, { note: 'Must not accept an aborted test.' })).statusCode, 409)
-  assert.equal((await post(`${route}/${requested.id}/decision`, { choice: 'approve', note: '', planHash: requested.planHash })).statusCode, 409)
-  assert.equal(executions, 1)
 })

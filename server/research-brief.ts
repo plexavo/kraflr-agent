@@ -36,9 +36,6 @@ export function researchBrief(store: ResearchStore, panelId: string): ResearchBr
     } : null,
     openLeads, decisions, deadEnds,
     nextSteps: (runs.find((run) => run.nextSteps.length > 0)?.nextSteps ?? []).slice(0, 5).map((text) => text.slice(0, 600)),
-    verification: store.listVerification(panelId).records.filter((record) => !['pending', 'running'].includes(record.status)).slice(0, 5)
-      .map((record) => ({ id: record.id, leadId: record.leadId, status: record.status, scopeVersion: record.scopeVersion,
-        detail: record.detail?.slice(0, 600) ?? '', finding: record.finding?.note.slice(0, 600) ?? '' })),
   }
 }
 

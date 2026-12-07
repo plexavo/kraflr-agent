@@ -19,7 +19,7 @@ test('terminal work classification excludes greetings, local commands and explic
 })
 test('a normal parent terminal reply becomes a child task and consolidated parent reply without resending the initial prompt',async()=>{
  const{store,panel,parent,child}=setup(),calls:string[]=[]
- const team=createResearchTeam(store,{list:()=>[parent,child],async researchTurn(_panel,id,prompt){calls.push(id);if(id===child.id){assert.match(prompt,/Count the two strings/);return json({summary:'CHILD_OK',reply:'The child counted two strings.',tasks:[]})}assert.match(prompt,/CHILD_OK/);return json({summary:'PARENT_FINAL_OK',reply:'The child result was checked.',tasks:[]})}},undefined,true)
+ const team=createResearchTeam(store,{list:()=>[parent,child],async researchTurn(_panel,id,prompt){calls.push(id);if(id===child.id){assert.match(prompt,/Count the two strings/);return json({summary:'CHILD_OK',reply:'The child counted two strings.',tasks:[]})}assert.match(prompt,/CHILD_OK/);return json({summary:'PARENT_FINAL_OK',reply:'The child result was checked.',tasks:[]})}},true)
  try{
   const native={id:'native-message',prompt:'Compare two harmless strings and delegate a useful part.',reply:json({summary:'Parent task plan',tasks:[{worker:'worker-1',objective:'Count the two strings; use no tools.'}]})}
   assert.equal(team.acceptNative(parent,native),true);const run=await finished(store,panel.id)
@@ -31,7 +31,7 @@ test('a normal parent terminal reply becomes a child task and consolidated paren
 test('a Parent that does not delegate gets no automatic child review, and a busy child still waits for an explicit task',async()=>{
  const{store,panel,parent,child}=setup();child.promptReady=false
  const calls:string[]=[]
- const team=createResearchTeam(store,{list:()=>[parent,child],async researchTurn(_panel,id,prompt){calls.push(id);if(id===child.id)assert.match(prompt,/Research assignment proposed by parent/);return json({summary:id===child.id?'CHILD_DONE':'Parent consolidated',tasks:[]})}},undefined,true)
+ const team=createResearchTeam(store,{list:()=>[parent,child],async researchTurn(_panel,id,prompt){calls.push(id);if(id===child.id)assert.match(prompt,/Research assignment proposed by parent/);return json({summary:id===child.id?'CHILD_DONE':'Parent consolidated',tasks:[]})}},true)
  try{
   // No tasks array: nothing is assigned and no child is asked to review.
   assert.equal(team.acceptNative(parent,{id:'native-review',prompt:'Review this harmless comparison and check its assumptions.',reply:'My initial plain English answer.'}),true)

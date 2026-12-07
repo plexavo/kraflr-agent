@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtemp, mkdir, writeFile, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import test from 'node:test'
@@ -11,21 +11,18 @@ import { DatabaseSync } from 'node:sqlite'
 import { openStore } from '../server/db.ts'
 import { buildApp } from '../server/app.ts'
 import { createResearchTeam } from '../server/research-team.ts'
-import { createAgentTerminals } from '../server/agent-terminals.ts'
 import { publicRepository } from '../server/repository-checkout.ts'
 import { readPinnedSource } from '../server/pinned-source.ts'
 import { managedAgentPolicy } from '../server/agent-policy.ts'
 import { emptyScope } from '../shared/research.ts'
 import type { ResearchRun, ResearchLead } from '../shared/research-run.ts'
 import type { AgentTerminalInfo } from '../shared/agent-terminal.ts'
-import type { VerificationRecord } from '../shared/verification.ts'
 
 const exec = promisify(execFile)
 const headers = { host: '127.0.0.1:4317', origin: 'http://127.0.0.1:4317', 'content-type': 'application/json' }
 const hypothesis: ResearchLead = { kind: 'lead', title: 'Export ownership may be missing', explanation: 'The synthetic route returns an export without comparing its owner.',
   path: 'service.mjs', startLine: 1, endLine: 1, security: { hypothesis: 'The export route appears to omit an ownership check.',
     attackPath: 'A signed-in account can choose an export ID belonging to another account.', impact: 'The caller may retrieve another account’s private export.' } }
-const wrap = (value: object) => '```kraflr-result\n' + JSON.stringify(value) + '\n```'
 async function directory(t: test.TestContext) {
   const base = await realpath(tmpdir())
   const root = await mkdtemp(join(base, 'kraflr-product-'))
@@ -169,106 +166,4 @@ test('source preparation records the Git revision automatically and refuses a ch
   assert.equal(store.readPanel(earlier.id).checkout, undefined)
   for (const bad of ['file:///C:/private', 'https://user:secret@github.com/a/b', 'https://127.0.0.1/a/b', 'https://github.com/a/b?token=secret']) assert.equal(publicRepository(bad), undefined)
   assert.equal(publicRepository('https://github.com/octocat/Hello-World.git'), 'https://github.com/octocat/Hello-World.git')
-})
-
-test('parent lab preparation captures files and image metadata, queues once, and requires approval before testing', async (t) => {
-  const root = await directory(t)
-  const { repo, workspace, commit } = await source(root)
-  const store = openStore(':memory:')
-  const panel = store.createPanel({ name: 'Prepared lab fixture', type: 'source' })
-  store.saveScope(panel.id, 0, { ...emptyScope, repository: repo, revision: 'HEAD', workspacePath: workspace })
-  const original = record(store, panel.id, [hypothesis])
-  const leadId = `${original.id}:0`
-  const agent = parent(panel.id)
-  let builds = 0; let tests = 0; let labDirectory = ''; let imageReady = true; let includePlan = true
-  const terminals = { ...createAgentTerminals(root, store), list: () => [agent], async bindRepository() {},
-    async researchTurn(_panelId: string, _id: string, prompt: string) {
-      builds++
-      assert.match(prompt, /Never search unrelated host directories/i)
-      assert.match(prompt, /Do not run the test/)
-      assert.ok(prompt.includes(commit))
-      labDirectory = /^Lab folder: ([^\n]+)$/m.exec(prompt)![1]!
-      await writeFile(join(labDirectory, 'Dockerfile'), 'FROM scratch\n')
-      await writeFile(join(labDirectory, 'run-test.mjs'), '// synthetic test-double harness\n')
-      return wrap({ reply: 'The lab is prepared. Review the isolated test plan before running it.', summary: 'Prepared a synthetic lab.',
-        leads: [], deadEnds: [], nextSteps: [], verification: includePlan ? { title: 'Synthetic export control', image: `sha256:${'a'.repeat(64)}`,
-          command: ['/fixture/run-test'], action: 'Compare owned and foreign synthetic export access.', expected: 'Owned control succeeds and the foreign record is returned.' } : undefined })
-    } }
-  const app = buildApp(store, 4317, { terminals, verificationRunner: {
-    async available(plan) { if (plan && 'kind' in plan) { assert.equal(plan.repository, repo); assert.equal(plan.targetVersion, commit) }
-      return { ready: imageReady, detail: imageReady ? 'Synthetic image metadata accepted by the test double.' : 'Synthetic image is unavailable.', image: plan?.image ?? '' } },
-    async run(_plan, _id, signal, beforeStart) { signal.throwIfAborted(); beforeStart(); tests++
-      return { kind: 'project', outcome: 'reproduced', controlPassed: true, summary: 'Synthetic observation.', evidence: 'Test-double control and foreign access observed.' } },
-  } })
-  t.after(() => app.close())
-  const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload })
-  const route = `/api/panels/${panel.id}/lab-preparation`
-  const id = randomUUID()
-  const requested = await post(route, { id, leadId })
-  assert.equal(requested.statusCode, 202, requested.body)
-  assert.equal((await post(route, { id, leadId })).statusCode, 200)
-  const run = await settled(store, panel.id, id)
-  assert.equal(run.status, 'completed', run.phase)
-  assert.equal(builds, 1)
-  assert.equal(tests, 0)
-  assert.equal(await readFile(join(labDirectory, 'Dockerfile'), 'utf8'), 'FROM scratch\n')
-  const progress = (await app.inject({ url: `${route}?lead=${leadId}`, headers })).json()
-  assert.equal(progress.preparations[0].dockerfileReady, true)
-  assert.equal(progress.preparations[0].harnessReady, true)
-  const plan = store.readTest(panel.id, run.verificationId!)
-  assert.equal(plan.status, 'pending')
-  const decision = `/api/panels/${panel.id}/verification/${plan.id}/decision`
-  assert.equal((await post(decision, { choice: 'approve', note: 'Approve this synthetic test.', planHash: plan.planHash })).statusCode, 400, 'a researched lead needs a named verifier')
-  assert.equal((await post(decision, { choice: 'approve', executor: 'parent', note: 'Approve this synthetic test.', planHash: plan.planHash })).statusCode, 202)
-  // The Parent runs the container itself and reports; Kraflr's own runner never executes a researched lead.
-  assert.equal((await post(`/api/panels/${panel.id}/verification/${plan.id}/report`, { image: plan.plan.image, observation: { outcome: 'reproduced', controlPassed: true, summary: 'Synthetic observation.', evidence: 'Test-double control and foreign access observed.', environment: { fidelity: 'full', real: ['Synthetic application at the recorded commit', 'Synthetic database server'], substituted: [] } } })).statusCode, 200)
-  const result: VerificationRecord = store.readTest(panel.id, plan.id)
-  assert.equal(tests, 0)
-  assert.equal(result.status, 'reproduced')
-  assert.equal(result.finding?.acceptance, 'conditional', 'approving authorizes the verifier to mark the lead')
-  assert.equal(store.readEvidence(panel.id, leadId).tag, 'finding')
-  assert.equal(store.listEvidence(panel.id, 0, 'finding').leads.length, 1)
-  record(store, panel.id, [{ ...hypothesis, id: leadId, title: 'An agent cannot rewrite an accepted finding' }])
-  assert.equal(store.readEvidence(panel.id, leadId).title, hypothesis.title)
-  assert.equal(store.readEvidence(panel.id, leadId).tag, 'finding')
-  assert.equal((await post(decision, { choice: 'approve', executor: 'parent', note: '', planHash: plan.planHash })).statusCode, 409)
-  assert.equal((await post(route,{id:randomUUID(),leadId})).statusCode,409,'A verified lead cannot start another lab implicitly')
-  store.saveLeadReview(panel.id,leadId,{expectedVersion:store.readEvidence(panel.id,leadId).reviews[0]?.version??0,status:'open',tag:'lead',note:'Explicitly reopen for the test of failed preparation recovery.',nextAction:''})
-  imageReady = false
-  const missingImage = randomUUID()
-  assert.equal((await post(route, { id: missingImage, leadId })).statusCode, 202)
-  assert.equal((await settled(store, panel.id, missingImage)).status, 'failed')
-  assert.equal(store.listVerification(panel.id, leadId).records.length, 1)
-  imageReady = true; includePlan = false
-  const missingPlan = randomUUID()
-  assert.equal((await post(route, { id: missingPlan, leadId })).statusCode, 202)
-  assert.match((await settled(store, panel.id, missingPlan)).phase, /did not return a built Docker image/)
-  assert.equal(store.readResearchRun(panel.id, missingPlan).labDirectory, store.readResearchRun(panel.id, missingImage).labDirectory)
-  assert.equal(store.listVerification(panel.id, leadId).records.length, 1)
-  assert.equal((await post(`/api/panels/${panel.id}/verification/${plan.id}/finding`, { note: 'Already saved by the verifier.' })).statusCode, 409)
-})
-
-test('a scope change during Docker inspection cannot queue a prepared test', async () => {
-  const store = openStore(':memory:')
-  const panel = store.createPanel({ name: 'Preparation scope race', type: 'source' })
-  const scope = { ...emptyScope, repository: 'https://example.test/source', revision: 'v1' }
-  store.saveScope(panel.id, 0, scope)
-  const original = record(store, panel.id, [hypothesis])
-  const leadId = `${original.id}:0`
-  const agent = parent(panel.id)
-  let inspected = false; let release = () => {}
-  const gate = new Promise<void>((resolve) => { release = resolve })
-  const team = createResearchTeam(store, { list: () => [agent], async researchTurn() {
-    return wrap({ summary: 'Prepared synthetic files.', leads: [], verification: { title: 'Synthetic control', image: `sha256:${'b'.repeat(64)}`,
-      command: ['/fixture/run-test'], action: 'Inspect the synthetic export route.', expected: 'Compare owned and foreign records.' } })
-  } }, async (plan) => { inspected = true; await gate; return { ready: true, detail: 'Synthetic inspector.', image: plan?.image ?? '' } })
-  try {
-    const run = team.start(panel.id, 'Prepare the synthetic lab.', randomUUID(), leadId, { labDirectory: 'synthetic-only' })
-    for (let attempt = 0; attempt < 50 && !inspected; attempt++) await delay(5)
-    assert.ok(inspected)
-    store.saveScope(panel.id, 1, { ...scope, restrictions: 'Changed during image inspection.' })
-    release()
-    assert.equal((await settled(store, panel.id, run.id)).status, 'interrupted')
-    assert.equal(store.listVerification(panel.id, leadId).records.length, 0)
-  } finally { release(); await team.close(); store.close() }
 })

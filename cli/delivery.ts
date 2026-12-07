@@ -4,7 +4,7 @@ import type { ResearchStore } from '../server/db.ts'
 import type { AgentTerminals } from '../server/agent-terminals.ts'
 import type { ResearchRun } from '../shared/research-run.ts'
 
-/** One message Kraflr pushes into an agent's prompt: a verification grant, a teammate's reply, a handoff. */
+/** One message Kraflr pushes into an agent's prompt: a researcher's request, a teammate's reply, a handoff. */
 export interface Delivery {
   panelId: string
   scopeVersion: number

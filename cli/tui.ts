@@ -4,7 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import type { RpcClient } from './ipc.ts'
 import { InputDecoder, type Key } from './input.ts'
-import { Frame, PaneScreen, terminalBackground, colors as c, clean, stateTone, toneColor, type Hit, type Rect, type Tone } from './screen.ts'
+import { Frame, PaneScreen, terminalBackground, colors as c, clean, toneColor, type Hit, type Rect, type Tone } from './screen.ts'
 import { emptyScope, accessLabels, researchLabels, scopeFields, type Panel, type PanelDetail, type ScopeInput } from '../shared/research.ts'
 import { parseWebTargets } from '../shared/web-scope.ts'
 import { burpHint } from '../shared/burp.ts'
@@ -13,11 +13,10 @@ import { agentDetails, type AgentTerminalInfo } from '../shared/agent-terminal.t
 import { agentKilled, confirmationNote, findingSeverity, severities, severityLabels, type EvidenceLead, type EvidenceTag, type Severity } from '../shared/evidence.ts'
 import { activity, activityGlyph, activityLabels, activityTone, assignedWork, visibleAttention, visibleLimit, orbit, kraflrAscii } from './activity.ts'
 import { TerminalInput, type TerminalInputEvent } from './terminal-input.ts'
-import { ApprovalInput } from './approval-input.ts'
 import type { AgentAttention } from '../shared/agent-terminal.ts'
 
 type Choice={label:string;run:()=>void|Promise<void>;tone?:Tone}
-type Menu={title:string;lines:string[];choices:Choice[];selected:number;scroll:number;verificationKey?:string;stamp?:string;banner?:{text:string;tone:Tone}}
+type Menu={title:string;lines:string[];choices:Choice[];selected:number;scroll:number;banner?:{text:string;tone:Tone}}
 type Field={label:string;value:string;options?:string[];cursor?:number;onChange?:()=>void}
 type Form={title:string;fields:Field[];selected:number;submit:(values:string[])=>Promise<void>}
 type Pane={screen:PaneScreen;panel:string;cols:number;rows:number;scroll:number;lastOutput:number;owned:boolean;attaching:boolean;error:string;queue:{text:string;generated:boolean}[];sending:boolean}
@@ -44,8 +43,6 @@ export async function runTui(rpc:RpcClient) {
   let nativeInput=false,nativePointer='',regions:{agent:AgentTerminalInfo;rect:Rect;index:number}[]=[]
   let paintTimer:ReturnType<typeof setTimeout>|undefined
   const screens=new Map<string,Pane>()
-  const approvalInputs=new Map<string,ApprovalInput>()
-  const verificationWatches=new Map<string,{lead:EvidenceLead;state:string;autoRecover:boolean}>(),recoveredLabs=new Set<string>()
   // Stoppages the researcher has already been told about, so a limit pop-up appears once per stoppage instead of on every refresh.
   const toldAboutStop=new Set<string>()
   // The selected panel's totals per category, for the sidebar and to announce a new Finding.
@@ -68,7 +65,7 @@ export async function runTui(rpc:RpcClient) {
     'Click inside a pane to type. Escape, Ctrl+C and Tab go to that CLI. Click the sidebar, a tab or Workspace controls to return to navigation.',
     'Type work requests in the Parent terminal. A Child works only on what the Parent or you send it.',
     'The Findings tab holds every lead an agent found: open leads (yellow ○), confirmed Findings (green ✓, with severity) and the ones that were ruled out (red ✕). Click one for Accept, Challenge or Rule out. An agent moves a lead to Findings itself when it has reproduced it with a control case and chosen a severity; the Finding says so, and you can move it back. Research record retains full replies and General evidence.',
-    'Verification: agents build the lab on their own. When it is ready a pop-up shows the exact test. Approve it with Parent verification or Child verification; that agent runs the test and marks the lead as a Finding or a killed lead. A chat message is not an approval. If the lab fails, the agent repairs it and asks again; Inform agent prompts it if it has stopped.',
+    'Verifying a lead is up to the agents: they check it however they judge best and record the result themselves with confirm or kill. If a lead sits unchecked, open it and choose Verify to remind an agent; that only sends "verify this lead", nothing else.',
     'Colors: red is an error or a stopped agent, yellow is work in progress, green is a pass or a healthy agent. If an agent hits its usage limit a pop-up offers to hand its saved context to another agent.',
     'A pulsing diamond means review an approval. A question mark means the agent needs an answer. Click the agent to review; indicators never approve a request.',
     'Copy text from an agent pane: click Select, or press Ctrl+\\ from anywhere, to pause Kraflr\'s mouse tracking, drag in the pane, use your terminal\'s own copy shortcut, then press any key to resume.',
@@ -92,7 +89,7 @@ export async function runTui(rpc:RpcClient) {
     if(loaded[1].status==='fulfilled'){sessions=loaded[1].value;noteScreenLimits()}
     if(loaded[2].status==='fulfilled')investigation=loaded[2].value
     if(loaded[3].status==='fulfilled')requests=loaded[3].value
-    for(const[id,pane]of screens)if(!sessions.some(item=>item.id===id&&item.state==='running')){pane.screen.dispose();screens.delete(id);approvalInputs.delete(id)}
+    for(const[id,pane]of screens)if(!sessions.some(item=>item.id===id&&item.state==='running')){pane.screen.dispose();screens.delete(id)}
     if(selectedPanel){const id=selectedPanel
       // Findings is the unified tab: fetch every non-general tag together. Other views do not need an evidence list.
       const evidenceUrl=view==='Findings'?`/api/panels/${id}/evidence?offset=${evidenceOffset}`:undefined
@@ -108,25 +105,6 @@ export async function runTui(rpc:RpcClient) {
       screens.set(session.id,{screen,panel:session.panelId,cols:80,rows:24,scroll:0,lastOutput:0,owned:false,attaching:false,error:'',queue:[],sending:false})
       const size=await rpc.call('watch',{id:session.id}).catch(error=>{screens.get(session.id)!.error=error.message;return undefined})
       if(size?.cols&&size?.rows){const pane=screens.get(session.id)!;pane.cols=size.cols;pane.rows=size.rows;pane.screen.resize(size.cols,size.rows)}
-    }
-    if(selectedPanel&&!verificationWatches.has(selectedPanel)){
-      const candidate=evidence?.leads?.find((item:any)=>item.verificationProgress?.active)
-      if(candidate){const lead=await api<EvidenceLead>(`/api/panels/${selectedPanel}/evidence/${encodeURIComponent(candidate.id)}`);verificationWatches.set(selectedPanel,{lead,state:'restored',autoRecover:false})}
-    }
-    const watched=verificationWatches.get(selectedPanel)
-    if(watched&&!busy){
-      const lead=await api<EvidenceLead>(`/api/panels/${selectedPanel}/evidence/${encodeURIComponent(watched.lead.id)}`)
-      watched.lead=lead
-      // A new test on the same lead (the repaired second run) changes the record id, so it counts as a change even when the state repeats.
-      const state=lead.verificationProgress?.state??'unverified',stamp=state+':'+(lead.verificationProgress?.recordId??''),changed=stamp!==watched.state;watched.state=stamp
-      const key=selectedPanel+':'+lead.id
-      if(menu?.verificationKey===key&&!form)await verification(lead,true)
-      else if(changed&&['awaiting_approval','verified','failed','interrupted','not_reproduced','inconclusive'].includes(state)){
-        const tone=stateTone(state)
-        alert(state==='verified'?(lead.tag==='finding'?'Verified — saved in Findings.':'Verified — review the result to accept the Finding.'):lead.verificationProgress!.label,tone)
-        // The approval and the error are decisions only the researcher can take, so they open over a pane being typed into; any other menu is left alone.
-        if(!form&&(!menu||menu.verificationKey?.startsWith(selectedPanel+':'))&&(!nativeInput||['awaiting_approval','failed','interrupted'].includes(state)))await verification(lead)
-      }
     }
     checkStoppage()
     mark()
@@ -252,119 +230,9 @@ export async function runTui(rpc:RpcClient) {
     const catalog=await api(`/api/panels/${agent.panelId}/terminal/${agent.id}/models`)
     show(`Choose model · ${agent.label}`,['Select and confirm this session’s actual model. Provider billing and quotas belong to the CLI account.'],catalog.choices.map((choice:any)=>({label:choice.name,run:()=>action(async()=>{await api(`/api/panels/${agent.panelId}/terminal/${agent.id}/models`,'PUT',{id:choice.id});menu=undefined;await refresh();next()})})))
   }
-  async function startVerification(lead:EvidenceLead){
-    if(panel?.type==='web'){alert('Verification is built for source review and is not available for web application panels yet. Record your own evidence; no test will be started.','error');return}
-    await confirmModel(()=>void action(async()=>{
-    const id=selectedPanel,current=await api<EvidenceLead>(`/api/panels/${id}/evidence/${encodeURIComponent(lead.id)}`)
-    if(current.verificationProgress&&!current.verificationProgress.canVerify){await verification(current);return}
-    const preparation=await api(`/api/panels/${id}/lab-preparation`,'POST',{id:randomUUID(),leadId:current.id})
-    verificationWatches.set(id,{lead:{...current,verificationProgress:{state:'preparing',label:'Verifying · preparing lab',active:true,canVerify:false,preparationId:preparation.id,scopeVersion:panel?.scopeVersion}},state:'preparing',autoRecover:true});menu=undefined;view='Agents';nativeInput=false
-    alert('Verifying: preparing the lab. The exact test opens in a pop-up for your approval; you then choose who verifies it.','progress');await refresh()
-  }))}
-  /** "Inform agent": the Parent analyses the failed test, repairs the lab and queues a repaired plan, which comes back as a second approval. */
-  const informAgent=(lead:EvidenceLead,failed:any)=>confirmModel(()=>void action(async()=>{
-    const id=selectedPanel,preparation=await api(`/api/panels/${id}/lab-preparation`,'POST',{id:randomUUID(),leadId:lead.id,repairOf:failed.id})
-    verificationWatches.set(id,{lead:{...lead,verificationProgress:{state:'analysing',label:'Analysing verification error',active:true,canVerify:false,preparationId:preparation.id,scopeVersion:panel?.scopeVersion}},state:'analysing:',autoRecover:true})
-    menu=undefined;view='Agents';nativeInput=false
-    alert('The agent is analysing the error. You will be asked to approve the repaired test as a second run.','progress');await refresh()
-  }))
-  /** Cancelling closes the failed test. Nothing runs again until the agent asks for a fresh approval. */
-  const cancelVerification=(lead:EvidenceLead,record:any,note='')=>action(async()=>{
-    await api(`/api/panels/${selectedPanel}/verification/${record.id}/decision`,'POST',{choice:'cancel',note,planHash:record.planHash})
-    const current=await api<EvidenceLead>(`/api/panels/${selectedPanel}/evidence/${encodeURIComponent(lead.id)}`);await verification(current)
-    alert('Verification cancelled. The agent must ask for approval again before running another test.','info')
-  })
-  async function verification(lead:EvidenceLead,refreshOnly=false){const id=selectedPanel,key=id+':'+lead.id
-    const [prep,history]=await Promise.all([api(`/api/panels/${id}/lab-preparation?lead=${encodeURIComponent(lead.id)}`),api(`/api/panels/${id}/verification?lead=${encodeURIComponent(lead.id)}`)])
-    if(id!==selectedPanel)return
-    if(!verificationWatches.has(id))verificationWatches.set(id,{lead,state:lead.verificationProgress?.state??'unverified',autoRecover:false})
-    const progress=lead.verificationProgress,latest=prep.preparations[0],record=history.records.find((item:any)=>item.id===progress?.recordId)??history.records.find((item:any)=>item.scopeVersion===panel?.scopeVersion)??history.records[0]
-    if(latest?.canRecover&&!record&&verificationWatches.get(id)?.autoRecover&&!recoveredLabs.has(latest.run.id)){
-      recoveredLabs.add(latest.run.id)
-      await api(`/api/panels/${id}/lab-preparation/recover`,'POST',{runId:latest.run.id})
-      const current=await api<EvidenceLead>(`/api/panels/${id}/evidence/${encodeURIComponent(lead.id)}`);await verification(current);return
-    }
-    const usable=(item:AgentTerminalInfo)=>item.panelId===id&&item.state==='running'&&item.chat&&!item.stoppage&&!item.modelSelectionRequired
-    const parentAgent=sessions.find(item=>usable(item)&&item.parent),children=sessions.filter(item=>usable(item)&&!item.parent)
-    const stamp=JSON.stringify({latest,record,reason:prep.reason,progress,parent:parentAgent?.id,children:children.map(item=>item.id)})
-    if(refreshOnly&&menu?.verificationKey===key&&menu.stamp===stamp)return
-    const previous=menu?.verificationKey===key?menu:undefined,selectedLabel=previous?.choices[previous.selected]?.label
-    const repaired=prep.preparations.find((item:any)=>item.planChanged&&item.canRecover),recoverable=repaired??prep.preparations.find((item:any)=>item.canRecover)
-    const recover=()=>action(async()=>{await api(`/api/panels/${id}/lab-preparation/recover`,'POST',{runId:recoverable.run.id});const current=await api<EvidenceLead>(`/api/panels/${id}/evidence/${encodeURIComponent(lead.id)}`);await verification(current)})
-    const holder=sessions.find(item=>item.id===record?.lease?.agentId),who:string=record?.lease?.agentLabel??'The agent'
-    const openTerminal=(agent:AgentTerminalInfo|undefined,label:string):Choice[]=>agent?[{label,run:()=>{void openAgent(agent)}}]:[]
-    const checks=latest?`${latest.directoryReady?'✓':'○'} Lab folder   ${latest.dockerfileReady?'✓':'○'} Dockerfile   ${latest.harnessReady?'✓':'○'} Harness`:''
-    const result=record?.observation?JSON.stringify(record.observation,null,2):''
-    // What the agent says the test ran against. Only a full, named environment can confirm a lead or kill it, so it is always shown next to the result.
-    const env=record?.observation&&'environment' in record.observation?record.observation.environment:undefined
-    const environmentLine=env?`Environment (reported by the agent): ${env.fidelity}${env.real.length?' · real: '+env.real.join(', '):''}${env.substituted.length?' · substituted: '+env.substituted.join(', '):''}`:record?.observation&&'kind' in record.observation?'Environment: the report did not say what the test ran against.':''
-    const lines:string[]=[lead.title,''],choices:Choice[]=[]
-    let banner:Menu['banner'],title='Verification'
-    const status=record?.status,state=progress?.state
-    if(repaired){
-      title='Repaired test ready';banner={text:'Repaired lab found · review it and approve a new run',tone:'progress'}
-      lines.push('The lab was rebuilt after the error. Its new image or command needs its own approval; the earlier approval does not transfer.','Prepared image: '+repaired.preparedImage)
-      choices.push({label:'Review repaired plan',run:()=>recover()})
-    }else if(status==='pending'){
-      const attempt=history.records.filter((item:any)=>item.status!=='pending').length+1,plan=record.plan
-      title='Approve verification test';banner={text:attempt>1?'Approval needed · second run after the repair':'Approval needed · verification test',tone:'progress'}
-      const earlier=history.records.find((item:any)=>item.id!==record.id&&item.failure)
-      lines.push(plan.title,plan.action,'Expected: '+plan.expected,'','Image: '+plan.image,'Source version: '+plan.targetVersion,'Command: '+JSON.stringify(plan.command),`Isolation: network none; read-only root with a ${plan.limits.scratchMiB??64} MiB scratch /tmp; non-root; no host mounts; dropped capabilities.`,`Limits: ${plan.limits.memoryMiB} MiB memory · ${plan.limits.cpus} CPU · ${plan.limits.processes} processes · ${plan.limits.seconds} seconds · ${plan.limits.scratchMiB??64} MiB scratch`+(plan.limits.memoryMiB>256||plan.limits.seconds>60||plan.limits.cpus>1?'  (more than the default; check it is what a faithful environment needs)':''),
-        ...(earlier?['',`Repair of the earlier error: ${earlier.failure.hint}`]:[]),'',
-        'Approving lets the agent you choose run exactly this test in its own shell and then mark the lead: a Finding if it reproduces with a passing control, a killed lead if it does not. The result is labeled agent-reported.')
-      const approve=(executor:'parent'|'child',agent:AgentTerminalInfo)=>action(async()=>{
-        await api(`/api/panels/${id}/verification/${record.id}/decision`,'POST',{choice:'approve',executor,...(executor==='child'?{agentId:agent.id}:{}),note:`Reviewed the exact plan; ${agent.label} verifies it and marks the lead.`,saveFindingOnSuccess:true,planHash:record.planHash})
-        await refresh();const current=await api<EvidenceLead>(`/api/panels/${id}/evidence/${encodeURIComponent(lead.id)}`);await verification(current)
-        alert(`Approved. ${agent.label} is running the test and will mark the lead.`,'progress')
-      })
-      if(parentAgent)choices.push({label:'Parent verification · mark Finding or killed lead',run:()=>approve('parent',parentAgent)})
-      for(const child of children)choices.push({label:children.length>1?`Child verification (${child.label}) · mark Finding or killed lead`:'Child verification · mark Finding or killed lead',run:()=>approve('child',child)})
-      if(!parentAgent&&!children.length)lines.push('','No agent can verify right now. Start or reopen a Parent or Child agent, then review this test again.')
-      choices.push({label:'Deny plan',tone:'error',run:()=>fields('Deny this plan',[{label:'Reason',value:''}],async values=>{await api(`/api/panels/${id}/verification/${record.id}/decision`,'POST',{choice:'deny',note:values[0],planHash:record.planHash});form=undefined;const current=await api<EvidenceLead>(`/api/panels/${id}/evidence/${encodeURIComponent(lead.id)}`);await verification(current);alert('Denial saved; nothing executed.')})})
-    }else if(status==='running'){
-      title='Verification running';banner={text:`Verifying · ${who} is running the test`,tone:'progress'}
-      lines.push(record.plan.title,`Approved for ${who}. It has until ${record.lease?.expiresAt??'its lease limit'} to report.`,'When it reports, Kraflr marks the lead: a Finding if the test reproduced with a passing control, a killed lead if it did not.')
-      choices.push(...openTerminal(holder,`Open ${who} terminal`),{label:'Cancel verification',tone:'error',run:()=>action(async()=>{await api(`/api/panels/${id}/verification/${record.id}/decision`,'POST',{choice:'cancel',note:'Stopped by the researcher in the terminal.',planHash:record.planHash});await verification(lead)})})
-    }else if(state==='analysing'||state==='preparing'){
-      title=state==='analysing'?'Analysing verification error':'Preparing verification lab'
-      banner={text:state==='analysing'?'Analysing verification error':'Verifying · preparing the lab',tone:'progress'}
-      lines.push(state==='analysing'?'The agent is analysing the error, repairing the lab and will ask for approval again as a second run.':'The Parent is building the lab and the exact test it will ask you to approve.',latest?.run.phase??'',checks)
-      if(latest?.run.status==='running')choices.push(...openTerminal(parentAgent,'Open Parent terminal'),{label:'Stop this work',tone:'error',run:()=>action(async()=>{await api(`/api/panels/${id}/research-runs/cancel`,'POST',{id:latest.run.id});await verification(lead)})})
-    }else if(status==='error'||status==='interrupted'){
-      title='Verification error';banner={text:'Error faced'+(record.failure?.stage?' · '+record.failure.stage:''),tone:'error'}
-      lines.push(record.detail??'The test did not finish.',...(record.failure?.hint?['',record.failure.hint]:[]),...(record.failure?.exitCode!==undefined?['','Exit code: '+record.failure.exitCode]:[]),...(record.failure?.output?['','Output from the test:',record.failure.output]:[]),
-        '','The Parent may already be repairing the lab on its own; a repaired plan appears here for your approval.','Inform agent: use this if it has stopped. It analyses the error, repairs the lab and asks you to approve a second run.','Cancel verification: nothing more runs, and the agent must ask for approval again next time.')
-      choices.push({label:'Inform agent · analyse the error, fix it and ask for approval again',run:()=>informAgent(lead,record)},{label:'Cancel verification · the agent must ask for approval again',tone:'error',run:()=>cancelVerification(lead,record)})
-    }else if(status==='inconclusive'){
-      title='Verification inconclusive';banner={text:'Inconclusive · the test could not decide',tone:'progress'}
-      lines.push(record.detail??'',environmentLine,result,'','Inform agent: it refines the test and asks you to approve a second run.','Cancel verification: the lead stays open and the agent must ask for approval again.')
-      choices.push({label:'Inform agent · refine the test and ask for approval again',run:()=>informAgent(lead,record)},{label:'Cancel verification',tone:'error',run:()=>cancelVerification(lead,record)})
-    }else if(status==='reproduced'){
-      title=record.finding?'Verified':'Reproduced';banner=record.finding?{text:'Verified · saved in Findings',tone:'pass'}:{text:'Reproduced · accept it to save the Finding',tone:'progress'}
-      lines.push(record.detail??'',environmentLine,result,'','Reproduction applies only to this test and its control. The result is labeled agent-reported.')
-      if(record.finding)choices.push({label:'Open Findings',run:()=>{menu=undefined;view='Findings';evidenceOffset=0;listIndex=0;void refresh();mark()}})
-      else choices.push({label:'Review observation and accept finding',run:()=>show('Researcher acceptance',[record.detail,'',result,'','Reproduction applies only to this test and its control.'],[{label:'Accept with a review note',run:()=>fields('Accept verified finding',[{label:'Review note',value:''}],async values=>{await api(`/api/panels/${id}/verification/${record.id}/finding`,'POST',{note:values[0]});form=undefined;alert('Finding accepted and saved.','pass');await refresh()})}])})
-    }else if(status==='not_reproduced'){
-      title='Not reproduced';banner=record.killedLead?{text:'Not reproduced · lead killed',tone:'pass'}:{text:'Not reproduced',tone:'info'}
-      lines.push(record.detail??'',environmentLine,result,...(record.killedLead?['','The control passed and the hypothesis did not reproduce, so the lead moved to Killed leads with this result as its reason.']:[]))
-      if(record.killedLead)choices.push({label:'Open Findings',run:()=>{menu=undefined;view='Findings';evidenceOffset=0;listIndex=0;void refresh();mark()}})
-    }else if(record){
-      title='Verification';banner={text:progress?.label??'Verification closed',tone:stateTone(state)}
-      lines.push(record.detail??'','Nothing is running. The agent must ask for approval before it runs another test.')
-      if(progress?.canVerify&&prep.canStart)choices.push({label:'Verify again',run:()=>startVerification(lead)})
-    }else{
-      title='Verification';banner={text:progress?.label??'Unverified',tone:stateTone(state)}
-      lines.push(latest?latest.run.phase:'No lab prepared yet.',checks,latest?.directory??'',prep.reason??'')
-      if(recoverable)choices.push({label:'Recover built lab and queue approval',run:()=>recover()})
-      if(prep.canStart)choices.push({label:latest?'Repair existing lab with parent':'Prepare Docker lab with parent',run:()=>startVerification(lead)})
-    }
-    show(title,lines.filter(line=>line!==undefined),choices,banner)
-    menu!.verificationKey=key;menu!.stamp=stamp
-    if(previous){menu!.scroll=previous.scroll;menu!.selected=Math.max(0,menu!.choices.findIndex(choice=>choice.label===selectedLabel))}
-  }
   function leadActions(){const item=evidence?.leads?.[listIndex];if(!item)return;void action(async()=>showLeadDetail(await api<EvidenceLead>(`/api/panels/${selectedPanel}/evidence/${encodeURIComponent(item.id)}`)))}
   function showLeadDetail(lead:EvidenceLead){
-    const confirmed=lead.tag==='finding'&&Boolean(confirmationNote(lead.reviews)),progress=lead.verificationProgress,tested=lead.verificationResults.length>0
+    const confirmed=lead.tag==='finding'&&Boolean(confirmationNote(lead.reviews))
     const severity=findingSeverity(lead.reviews)
     const review=(tag:'lead'|'killed_lead',title:string,label:string,done:string)=>fields(title,[{label,value:''}],async values=>{
       if(!values[0]!.trim())throw new Error('Record the reason.')
@@ -373,14 +241,11 @@ export async function runTui(rpc:RpcClient) {
     const agentRuledOut=lead.tag==='killed_lead'&&Boolean(lead.reviews[0]?.note.startsWith(agentKilled))
     const hint=lead.tag==='finding'?(confirmed?'An agent confirmed this itself. Check its proof below; if it does not hold up, move it back to Leads.':''):lead.tag==='lead'?'An agent moves this to Findings once it has proven it. You can also accept it with your own evidence, challenge it, or rule it out.':agentRuledOut?'An agent ruled this out itself. Check what it tested below; if that does not hold up, reopen it.':''
     const severityLabel=lead.tag==='finding'?' · Severity: '+(severity?severityLabels[severity]:'not set'):''
-    // The verification entry comes first because it is what changes; then the decision, then the ways to learn more.
-    const progressChoice:Choice[]=progress&&progress.state!=='unverified'&&!(confirmed&&!tested)?[{label:progress.state==='verified'?'View verified result':['failed','interrupted'].includes(progress.state)?'View error · inform agent or cancel':'View verification progress',tone:stateTone(progress.state),run:()=>action(()=>verification(lead))}]:[]
     // Plain English on top (what might be wrong for a non-expert reader), a divider, then the technical write-up.
     const plain=(lead.plainExplanation??'').trim(),divider='─'.repeat(10)+' Technical '+'─'.repeat(10)
     const body=plain?[plain,'',divider,'',lead.explanation]:[lead.explanation]
-    show(lead.title,[`${tagGlyph[lead.tag]} ${tagLabels[lead.tag]} · ${progress?.label??'Unverified'}${severityLabel}`,`Source: ${lead.path}:${lead.startLine}–${lead.endLine}`,'',...body,...(lead.reviews[0]?.note?['','Latest note: '+lead.reviews[0].note]:[]),...(hint?['',hint]:[])],[
-      ...progressChoice,
-      ...(lead.tag==='lead'?[{label:'Accept as a Finding',run:()=>fields('Accept this Finding',[{label:'Evidence, and how it was confirmed',value:''},{label:'Severity',value:severityLabels.medium,options:severities.map(item=>severityLabels[item])}],async values=>{
+    show(lead.title,[`${tagGlyph[lead.tag]} ${tagLabels[lead.tag]}${severityLabel}`,`Source: ${lead.path}:${lead.startLine}–${lead.endLine}`,'',...body,...(lead.reviews[0]?.note?['','Latest note: '+lead.reviews[0].note]:[]),...(hint?['',hint]:[])],[
+      ...(lead.tag==='lead'?[{label:'Verify',run:()=>verifyLead(lead)},{label:'Accept as a Finding',run:()=>fields('Accept this Finding',[{label:'Evidence, and how it was confirmed',value:''},{label:'Severity',value:severityLabels.medium,options:severities.map(item=>severityLabels[item])}],async values=>{
         if(!values[0]!.trim())throw new Error('Record the evidence and how it was confirmed.')
         const picked=severities.find(item=>severityLabels[item]===values[1]) as Severity|undefined
         if(!picked)throw new Error('Pick a severity.')
@@ -392,6 +257,11 @@ export async function runTui(rpc:RpcClient) {
       ...(lead.tag==='killed_lead'?[{label:'Reopen · move back to Leads',run:()=>review('lead','Reopen this lead','Why reopen it?','Moved back to Leads with your reason; only you can accept or rule it out now.')}]:[]),
     ])
   }
+  /**
+   * A nudge for a lead an agent has not got round to checking: it sends "verify this lead" and nothing else. How the agent checks it is its own
+   * call, and it records the outcome itself with confirm or kill. Nothing is started, approved or tracked here.
+   */
+  const verifyLead=(lead:EvidenceLead)=>action(async()=>{const result=await rpc.call('verify',{panel:selectedPanel,leadId:lead.id});menu=undefined;alert(`Asked ${result.agent} to verify this lead.`,'progress')})
   /** After a Finding is accepted: ask an agent to hunt the same flaw pattern elsewhere in the scope. Nothing starts unless the researcher chooses. */
   function offerVariants(lead:EvidenceLead){
     const hasChild=sessions.some(agent=>agent.panelId===selectedPanel&&!agent.parent&&agent.state==='running')
@@ -542,13 +412,13 @@ export async function runTui(rpc:RpcClient) {
     const others=sessions.filter(item=>item.panelId===agent.panelId&&item.id!==agent.id&&item.state==='running'&&item.chat&&!item.stoppage&&!item.modelSelectionRequired)
     const headline=stop.kind==='limit'?`${agent.label} hit its usage limit`:stop.kind==='exited'?`${agent.label} stopped unexpectedly`:`${agent.label} stopped`
     show('Agent stopped',[`${agent.label} · ${name} · ${agent.parent?'Parent':'Child'} · ${panelName}`,'',stop.reason,'',
-      others.length?'Kraflr saved what it was working on: its assignments, its latest replies and any verification test it was approved to run. Hand that context to a running agent so the work continues.':'No other agent is running in this panel. Start one, then hand the saved context over from Agent controls.'],
+      others.length?'Kraflr saved what it was working on: its assignments, and its latest replies. Hand that context to a running agent so the work continues.':'No other agent is running in this panel. Start one, then hand the saved context over from Agent controls.'],
       [...others.map(other=>({label:`Hand saved context to ${other.label} · ${agentDetails[other.kind].name} · ${other.parent?'Parent':'Child'}`,run:()=>handoffTo(agent,other)})),...(others.length?[]:[{label:'Start another agent',run:()=>addAgent()}])],{text:headline,tone:'error'})
     alert(headline,'error')
   }
   const handoffTo=(from:AgentTerminalInfo,to:AgentTerminalInfo)=>action(async()=>{
-    const result=await rpc.call('handoff',{panel:from.panelId,from:from.id,to:to.id})
-    menu=undefined;alert(`Saved context from ${from.label} is going to ${to.label}${result?.tests?` together with ${result.tests} approved verification test(s)`:''}.`,'progress');await refresh()
+    await rpc.call('handoff',{panel:from.panelId,from:from.id,to:to.id})
+    menu=undefined;alert(`Saved context from ${from.label} is going to ${to.label}.`,'progress');await refresh()
   })
   async function attention(){const requests=await api<AgentAttention[]>('/api/agents/attention');for(const agent of sessions.filter(item=>item.kind!=='opencode'&&item.state==='running'))if(['approval','question'].includes(agentState(agent)))requests.push({panelId:agent.panelId,terminalId:agent.id,permissions:[],question:true});show('Agent attention',['Use native terminal panes for their questions and approvals. This view also exposes exact managed OpenCode requests.'],requests.filter(item=>item.permissions.length||item.question).map(item=>({label:sessions.find(agent=>agent.id===item.terminalId)?.label??item.terminalId,run:()=>{
     const permission=item.permissions[0];if(!permission){const agent=sessions.find(agent=>agent.id===item.terminalId);if(agent)focusAgent(agent);return}
@@ -573,7 +443,6 @@ export async function runTui(rpc:RpcClient) {
     if(!generated&&agent.kind==='opencode'&&!/^\x1b\[</.test(text)){let line=typedLine.get(agent.id)??''
       for(const ch of text.replace(/\x1b\[20[01]~/g,'').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'')){if(ch==='\r'){if(line.trim()&&!line.trim().startsWith('/'))typedPrompt.add(agent.id);line=''}else if(ch==='\x7f'||ch==='\b')line=line.slice(0,-1);else if(ch==='\x03'||ch==='\x15')line='';else if(ch>=' ')line=(line+ch).slice(0,200)}
       typedLine.set(agent.id,line)}
-    if(!generated){let input=approvalInputs.get(agent.id);if(!input){input=new ApprovalInput();approvalInputs.set(agent.id,input)}const matched=input.input(text),watch=verificationWatches.get(agent.panelId);if(matched&&agent.parent&&watch){void action(async()=>{const current=await api<EvidenceLead>(`/api/panels/${agent.panelId}/evidence/${encodeURIComponent(watch.lead.id)}`);if(agent.panelId===selectedPanel){await verification(current);alert(current.verificationProgress?.state==='awaiting_approval'?'Review this exact plan to approve execution. The chat phrase did not run Docker.':'No new test was approved. Review the saved result or submit the repaired lab plan first.') }})}}
     if(pane.queue.reduce((size,item)=>size+item.text.length,0)+text.length>128_000){nativeInput=false;alert('Terminal input is backed up. Wait for this pane to reconnect.');return}
     for(let at=0;at<text.length;at+=60_000)pane.queue.push({text:text.slice(at,at+60_000),generated})
     if(pane.sending)return
@@ -712,11 +581,7 @@ export async function runTui(rpc:RpcClient) {
     centered(2,`${active.length}/4 Agents active${view==='Investigation'?`  ·  ${panels.length} research spaces`:`  ·  ${localAgents} in this panel  ·  ${view}`}`,c.muted)
     let x=area.x
     const workflow=runs.find(run=>run.status==='running'&&run.purpose!=='collaboration')
-    const watched=verificationWatches.get(selectedPanel),progress=watched?.lead.verificationProgress,verdict=progress?.state
-    if(view==='Agents'&&(verdict==='failed'||verdict==='interrupted'))centered(3,`✕ Verification / ${progress!.label} · open Review error`,c.red)
-    else if(view==='Agents'&&progress?.active)centered(3,`${orbit()} Verification / ${progress.label}`,c.gold)
-    else if(view==='Agents'&&workflow)centered(3,`${orbit()} Team / ${workflow.phase}`,c.gold)
-    else if(view==='Agents'&&verdict==='verified')centered(3,watched!.lead.tag==='finding'?'✓ Verified — saved in Findings.':'✓ Verified — review the result for Finding acceptance.',c.green)
+    if(view==='Agents'&&workflow)centered(3,`${orbit()} Team / ${workflow.phase}`,c.gold)
     x=area.x
     const tool=(label:string,fn:()=>void,primary=false)=>{if(x+label.length+3<=width)x+=button(x,4,label,fn,primary)}
     if(view==='Investigation'){tool('New research panel',()=>scopeForm(),true);tool('Research spaces',panelChooser);tool('Approvals',()=>void action(attention))}
@@ -724,7 +589,6 @@ export async function runTui(rpc:RpcClient) {
       // What needs you comes first; controls that are always there follow a divider; leaving the pane sits at the right edge.
       const waiting=new Set([...requests.filter(item=>item.permissions.length||item.question).map(item=>item.terminalId),...active.filter(agent=>['approval','question'].includes(agentState(agent))).map(agent=>agent.id)]).size
       const kickoff=Boolean(parent()&&panel?.scopeVersion&&!researchStarted())
-      if(watched)tool(verdict==='awaiting_approval'?'Review test':verdict==='failed'||verdict==='interrupted'?'Review error':'Verification progress',()=>void action(()=>verification(watched.lead)),true)
       if(waiting)tool(`Approvals (${waiting})`,()=>void action(attention),true)
       if(kickoff)tool('Kickoff prompt',chooseHuntDepth,true)
       if(x>area.x){frame.text(x,4,'│',1,c.border);x+=2}
@@ -858,8 +722,8 @@ export async function runTui(rpc:RpcClient) {
       const summary=findingTags.map((tag)=>{const n=items.filter((item:any)=>item.tag===tag).length;return n?`${n} ${tagLabels[tag].toLowerCase()}${n===1?'':'s'}`:''}).filter(Boolean).join(' · ')||'no items yet'
       frame.text(area.x,area.y,`${summary} / select an item for actions`,area.w,c.muted)
       const visibleRows=Math.max(1,Math.floor((area.h-3)/3)),start=Math.max(0,listIndex-visibleRows+1)
-      items.slice(start,start+visibleRows).forEach((lead:any,index:number)=>{const y=area.y+2+index*3,selected=hit({x:area.x,y,w:area.w,h:2},()=>{listIndex=start+index;leadActions()}),state=lead.verificationProgress,current=start+index===listIndex
-        const path=`${lead.path}:${lead.startLine}–${lead.endLine}`,shown=state&&state.state!=='unverified',verifyGlyph=state?.active?orbit():state?.state==='verified'?'✓':['failed','interrupted'].includes(state?.state)?'✕':''
+      items.slice(start,start+visibleRows).forEach((lead:any,index:number)=>{const y=area.y+2+index*3,selected=hit({x:area.x,y,w:area.w,h:2},()=>{listIndex=start+index;leadActions()}),current=start+index===listIndex
+        const path=`${lead.path}:${lead.startLine}–${lead.endLine}`
         const tag:EvidenceTag=lead.tag,chip=`${tagGlyph[tag]} ${tagLabels[tag]}`
         frame.text(area.x,y,`${current?'›':' '} ${chip}`,chip.length+3,tagColor(tag))
         const titleX=area.x+chip.length+4
@@ -869,8 +733,7 @@ export async function runTui(rpc:RpcClient) {
         if(tag==='finding'&&severity){const sevText=`[${severityLabels[severity].toUpperCase()}]`,sevX=Math.max(titleX+lead.title.length+2,area.x+area.w-sevText.length-1)
           const sevColor=severity==='critical'?c.red:severity==='high'?c.gold:severity==='medium'?c.ink:c.muted
           frame.text(sevX,y,sevText,sevText.length,c.bold+sevColor)}
-        frame.text(area.x+2,y+1,path,area.w-2,c.muted)
-        if(shown)frame.text(area.x+2+path.length+3,y+1,`${verifyGlyph} ${state.label}`.trim(),Math.max(0,area.w-path.length-5),toneColor[stateTone(state.state)])})
+        frame.text(area.x+2,y+1,path,area.w-2,c.muted)})
       if(!items.length)frame.text(area.x,area.y+3,'No items in this category yet. Open leads, killed leads and confirmed Findings will all appear here.',area.w,c.muted)
     }
     frame.text(0,height-1,Date.now()<noticeUntil?notice:busy?`${orbit()} Working…`:nativeInput?'Typing into agent / click a tab or Workspace controls to navigate':'Click a control, or Tab to it and select with Enter.',width,Date.now()<noticeUntil?toneColor[noticeTone]:busy?c.gold:c.muted)

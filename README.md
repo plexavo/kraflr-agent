@@ -26,7 +26,7 @@
 - Runs **Claude Code**, **OpenCode** and **Cline** side by side, up to four sessions, as a Parent and its Children.
 - Covers **open-source code review** and **web application testing**, each with a saved scope.
 - Keeps **Leads**, **Killed leads** and **Findings** in one place, with a report export.
-- Verifies a source-review lead in **Docker** when you want it, after you approve the exact test.
+- Lets agents verify leads their own way; a **Verify** button on a lead reminds an agent to check it.
 - Gives agents **Semgrep** and **Burp Suite** through one tool gateway.
 
 Kraflr runs no model of its own. Each agent CLI uses its own sign-in.
@@ -44,7 +44,7 @@ kraflr
 > [!TIP]
 > Install at least one agent CLI **inside the same Linux system** and sign in to it. `kraflr doctor` shows what Kraflr found.
 
-You also need `git`. Docker, Semgrep and Burp Suite are optional. On a minimal system the installer may ask for one library first: `sudo apt-get install -y libatomic1`.
+You also need `git`. Semgrep and Burp Suite are optional. On a minimal system the installer may ask for one library first: `sudo apt-get install -y libatomic1`.
 
 ## Quick start
 

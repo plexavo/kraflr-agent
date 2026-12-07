@@ -12,14 +12,10 @@ import { agentContext } from './agent-context.ts'
 import { StoreError } from './db.ts'
 import type { ResearchStore } from './db.ts'
 import { readPinnedSource } from './pinned-source.ts'
-import { projectPlan, readProjectVerification } from './project-verification-plan.ts'
-import { verificationHash } from './verification-runner.ts'
 import { briefInstructions, researchBrief } from './research-brief.ts'
 import { classifyAgentEvidence, securityLeadInstructions } from '../shared/security-lead.ts'
-import type { VerificationRunner } from './verification-runner.ts'
 import { decodeReport } from '../shared/report-text.ts'
 import{terminalWork,type NativeTurn}from'../shared/terminal-team.ts'
-import { preparedLabPlan, queuePreparedVerification } from './prepared-verification.ts'
 import { buildReport } from './report.ts'
 
 const reportInstructions = [
@@ -30,11 +26,7 @@ const reportInstructions = [
   'Whenever you identify a project-specific security hypothesis, include it in leads; do not leave leads only in narrative text. To update an existing lead, include its saved id. Preserve distinct flaws and do not recreate existing leads as new entries.',
   'Each lead must have title, explanation, path (relative to the repository), startLine and endLine.',
   securityLeadInstructions,
-  'Treat leads as hypotheses. Use exact references you inspected. Do not invent lines or claim live verification.',
-  'When a lead is ready for an isolated container test, you may include verification on that lead with title, image (local sha256 image ID), command (array beginning with absolute container executable), action, expected.',
-  'The image must already contain the test and its dependencies. Its org.opencontainers.image.source and org.opencontainers.image.revision labels must match this scope.',
-  'The runner uses a non-root user, read-only filesystem, no host mounts, and network none. The test must exit successfully and print one line beginning KRAFLR_VERIFICATION_RESULT followed by JSON with outcome (reproduced, not_reproduced, or inconclusive), controlPassed (boolean), summary, and evidence (string).',
-  'A test proposal is for researcher approval. Describe missing lab setup if an image is unavailable.',
+  'Treat leads as hypotheses. Use exact references you inspected. Do not invent lines or claim a reproduction you did not run.',
 ].join('\n')
 
 /** What a free research run asks for at the end: a plain answer. Leads are recorded as they are found, so no report format is required. */
@@ -96,7 +88,7 @@ export function report(reply: string) {
     const { startLine, endLine } = item ?? {}
     if (!title || !explanation || !path || !Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) ||
         startLine < 1 || endLine < startLine || endLine > 300_000 || endLine - startLine >= 120) return []
-    return [{ title, explanation, ...(plainExplanation ? { plainExplanation } : {}), path, startLine, endLine, ...(typeof item.id === 'string' && /^[a-f0-9-]{36}:(?:[0-9]{1,2}|source)$/.test(item.id) ? { id: item.id } : {}), verification: readProjectVerification(item.verification),
+    return [{ title, explanation, ...(plainExplanation ? { plainExplanation } : {}), path, startLine, endLine, ...(typeof item.id === 'string' && /^[a-f0-9-]{36}:(?:[0-9]{1,2}|source)$/.test(item.id) ? { id: item.id } : {}),
       ...classifyAgentEvidence(item) }]
   }) : []
   const tasks = Array.isArray(data.tasks) ? data.tasks.slice(0, 12).flatMap((item) => {
@@ -106,7 +98,6 @@ export function report(reply: string) {
   }) : []
   return {
     structured: decoded.structured, reply: decoded.reply,
-    verification: readProjectVerification(data.verification),
     summary: decoded.summary,
     leads, tasks, deadEnds: lines(data.deadEnds), nextSteps: lines(data.nextSteps),
     repositorySuggestion: repositorySuggestion(data.repositorySuggestion),
@@ -126,18 +117,12 @@ function leadHandoff(lead: EvidenceLead, scopeVersion: number) {
       deadEnds: lead.deadEnds.slice(0, 6).map((item) => item.slice(0, 500)),
       researcherNote: latest?.note, previousClosureReason: closure && closure !== latest ? closure.note : undefined,
       nextAction: latest ? latest.nextAction : lead.nextSteps[0],
-      verification: lead.verificationResults.slice(0, 5).map((record) => ({
-        id: record.id, status: record.status, scopeVersion: record.scopeVersion, image: 'image' in record.plan ? record.plan.image : undefined,
-        detail: record.detail, observation: record.observation && 'kind' in record.observation
-          ? { ...record.observation, evidence: record.observation.evidence.slice(0, 1200) } : record.observation,
-        finding: record.finding,
-      })),
     }),
   ].join('\n')
 }
 
 export function createResearchTeam(store: ResearchStore, terminals: Pick<AgentTerminals, 'list' | 'researchTurn'>,
-  inspectLab?: VerificationRunner['available'], coordinateDirectTurns = false) {
+  coordinateDirectTurns = false) {
   const lifetime = new AbortController()
   const active = new Map<string, { run: ResearchRun; stop: AbortController; done: Promise<void> }>()
   const latestNative=new Map<string,string>()
@@ -192,20 +177,6 @@ export function createResearchTeam(store: ResearchStore, terminals: Pick<AgentTe
         let result = report(original)
         fullReply = original
         // Free research has no required report format: leads are recorded live with `kraflr agent lead`, so a plain answer is accepted as it is.
-        // A saved lab checkpoint already carries everything Kraflr needs, so a missing report must not delay the approval pop-up with another turn.
-        if (!result.structured && run.purpose === 'verification' && !await preparedLabPlan(run)) {
-          run.phase = 'Saving the evidence report'
-          update()
-          const repaired = await turn(id, [
-            'Your previous answer was saved, but its structured research report was missing or invalid.',
-            'Do not do more research or use tools. Reformat only the evidence you already inspected. Do not invent security flaws or references.',
-            reportInstructions,
-          ].join('\n'))
-          const formatted = report(repaired)
-          fullReply += '\n\n--- Structured report repair ---\n\n' + repaired
-          if (formatted.structured) result = formatted
-          else run.reportWarning = 'The full reply is saved, but the agent did not provide a valid evidence report after one repair attempt.'
-        }
         latestReply = result.reply
         return result
       } catch (error) {
@@ -228,18 +199,11 @@ export function createResearchTeam(store: ResearchStore, terminals: Pick<AgentTe
     const discovery = scope.repositoryMode === 'discover' ? [discoveryInstructions] : []
     try {
       const initial = native?report(native.reply):await reportedTurn(run.parentId, [
-        run.purpose === 'verification' ? 'You are the parent agent for this authorized open-source research run.' : 'You are the parent agent for this authorized security research run. Work the way you normally would: explore freely inside the saved scope and use any tool installed on this machine.',
-        ...(run.purpose === 'verification' ? [
-          'Worker IDs below identify existing Kraflr sessions. Delegation is optional: do the work yourself unless a helper clearly saves time. Delegate ONLY by returning a tasks array in your kraflr-result JSON, then finish your reply. Kraflr dispatches those tasks and brings the results back to you. A worker receives nothing you did not put in that array.',
-          'Do not use spawn_agent, task, delegate, or any engine-native agent-spawning or messaging tool. Do not create additional agents. A native subagent is not a Kraflr worker.',
-          'Stay within the saved scope. Live testing requires a separate approval.',
-          roster.length ? 'Use tasks items with worker and objective. Use only these worker IDs and assign each at most one task per round. The team supports up to two rounds of handoff and returned results:' : 'There are no eligible workers for this run; handle it yourself and say so.',
-        ] : [
-          'Do the investigation yourself. Record each concrete lead the moment you find it with `kraflr agent lead`; do not wait for the end of the turn. Helpers are optional: only when a task would clearly save time, return it in a tasks array and Kraflr delivers it to that worker; otherwise leave tasks empty.',
-          roster.length ? 'Workers you may use, if you want to:' : 'There are no workers for this run; handle everything yourself.',
-        ]),
+        'You are the parent agent for this authorized security research run. Work the way you normally would: explore freely inside the saved scope and use any tool installed on this machine.',
+        'Do the investigation yourself. Record each concrete lead the moment you find it with `kraflr agent lead`; do not wait for the end of the turn. Helpers are optional: only when a task would clearly save time, return it in a tasks array and Kraflr delivers it to that worker; otherwise leave tasks empty.',
+        roster.length ? 'Workers you may use, if you want to:' : 'There are no workers for this run; handle everything yourself.',
         ...roster,
-        run.purpose === 'verification' ? reportInstructions : freeReportInstructions,
+        freeReportInstructions,
         ...discovery,
         'Saved research scope:', context,
         ...handoff,
@@ -248,7 +212,6 @@ export function createResearchTeam(store: ResearchStore, terminals: Pick<AgentTe
       if(native){run.fullReply=native.reply;run.parentReplies=[native.reply];run.reply=initial.reply}
       await attachEvidence(run, scope, initial.leads)
       run.summary = initial.summary
-      if (run.purpose === 'verification') run.labPlan = initial.verification ?? initial.leads.find((item) => item.id === run.leadId)?.verification
       run.deadEnds = initial.deadEnds
       run.nextSteps = initial.nextSteps
       // Only the Parent assigns work. Kraflr never hands a Child a task the Parent did not ask for.
@@ -293,7 +256,6 @@ export function createResearchTeam(store: ResearchStore, terminals: Pick<AgentTe
               'Researcher objective:', run.objective, 'Your assignment:', task.objective,
             ].join('\n'))
             task.status = 'completed'
-            if (run.purpose === 'verification' && result.verification) run.labPlan = result.verification
             task.result = result.summary
             await attachEvidence(run, scope, result.leads)
             run.deadEnds = [...new Set([...run.deadEnds, ...result.deadEnds])].slice(0, 24)
@@ -301,7 +263,7 @@ export function createResearchTeam(store: ResearchStore, terminals: Pick<AgentTe
             // Detailed replies remain saved; do not send duplicate full transcripts into the parent's context.
             return { summary: result.summary.slice(0, 4000), reply: result.reply,
               leads: result.leads.slice(0, 6).map(lead => ({ ...lead, explanation: lead.explanation.slice(0, 1200), evidence: undefined })),
-              verification: result.verification, deadEnds: result.deadEnds.slice(0, 5), nextSteps: result.nextSteps.slice(0, 5) }
+              deadEnds: result.deadEnds.slice(0, 5), nextSteps: result.nextSteps.slice(0, 5) }
           } catch (error) {
             task.status = signal.aborted ? 'interrupted' : 'failed'
             task.result = error instanceof StoreError ? error.message : 'This worker did not return a result.'
@@ -327,13 +289,11 @@ export function createResearchTeam(store: ResearchStore, terminals: Pick<AgentTe
           'Explain limitations, leads, dead ends, and next actions. Explicitly acknowledge failed workers rather than claiming they reviewed anything.',
           round === 1 ? 'If a concrete follow-up is needed, return tasks for one final worker round using the roster below. Otherwise return tasks: [] and finish.' : 'This is the final turn. Do not assign additional tasks; list remaining work in nextSteps.',
           ...roster,
-          ...(run.purpose === 'verification' ? ['Return the prepared image and exact test plan in the top-level verification object. Do not claim the test ran; it still requires Kraflr approval.'] : []),
           reportInstructions,
           ...discovery,
           JSON.stringify({ tasks: run.tasks.slice(before).map(({ fullReply: _full, ...task }) => task), reports: workerReports }),
         ].join('\n'))
         run.summary = final.summary
-        if (run.purpose === 'verification') run.labPlan = final.verification ?? final.leads.find((item) => item.id === run.leadId)?.verification ?? run.labPlan
         if (discovery.length) run.repositorySuggestion = final.repositorySuggestion
         run.deadEnds = [...new Set([...run.deadEnds, ...final.deadEnds])].slice(0, 24)
         run.nextSteps = [...new Set([...run.nextSteps, ...final.nextSteps])].slice(0, 24)
@@ -344,23 +304,8 @@ export function createResearchTeam(store: ResearchStore, terminals: Pick<AgentTe
       }
       if (discovery.length && !run.repositorySuggestion) run.repositorySuggestion = initial.repositorySuggestion
       signal.throwIfAborted()
-      if (run.purpose === 'verification') {
-        run.labPlan = await preparedLabPlan(run)
-        if (!run.labPlan || !run.leadId) throw new StoreError(422, 'The parent did not return a built Docker image and a valid test plan. Its full reply is saved; finish kraflr-verification.json or recover the prepared lab.')
-        if (run.repairOf) {
-          const failed = store.readTest(run.panelId, run.repairOf)
-          if (verificationHash(projectPlan(run.labPlan, scope)) === failed.planHash) {
-            throw new StoreError(422, 'The agent did not change the image or command, so the same test would fail the same way. Its reply is saved; ask it to rebuild the lab and update kraflr-verification.json.')
-          }
-        }
-        run.phase = 'Checking the prepared Docker image'
-        update()
-        if (!inspectLab) throw new StoreError(503, 'Docker image inspection is unavailable.')
-        const queued = await queuePreparedVerification(store, inspectLab, run, signal)
-        run.verificationId = queued.id
-      }
       run.status = 'completed'
-      run.phase = run.purpose === 'verification' ? 'Docker image checked. Review and approve the isolated test.' : 'Research record saved'
+      run.phase = 'Research record saved'
     } catch (error) {
       run.status = signal.aborted ? 'interrupted' : 'failed'
       run.phase = stop.aborted && stop.reason instanceof StoreError ? stop.reason.message
@@ -396,7 +341,7 @@ export function createResearchTeam(store: ResearchStore, terminals: Pick<AgentTe
         .catch(()=>console.error('Could not save the terminal team record.')).finally(()=>active.delete(id))
       active.set(id,{run,stop,done});return true
     },
-    start(panelId: string, objective: string, id: string, leadId?: string, preparation?: { labDirectory: string; repairOf?: string }) {
+    start(panelId: string, objective: string, id: string, leadId?: string) {
       try { return store.readResearchRun(panelId, id) } catch (error) {
         if (!(error instanceof StoreError && error.status === 404)) throw error
       }
@@ -415,7 +360,6 @@ export function createResearchTeam(store: ResearchStore, terminals: Pick<AgentTe
         id, panelId, parentId: parent.id, parentName: parent.label, scopeVersion: scope.version, objective,
         status: 'running', phase: team.length > 1 ? 'Parent is planning team tasks' : 'Parent is investigating', startedAt: new Date().toISOString(), endedAt: null,
         summary: '', tasks: [], leads: [], deadEnds: [], nextSteps: [],
-        ...(preparation && { purpose: 'verification' as const, labDirectory: preparation.labDirectory, phase: preparation.repairOf ? 'Analysing the verification error and repairing the lab' : 'Preparing lab files and Docker image', ...(preparation.repairOf ? { repairOf: preparation.repairOf } : {}) }),
         ...(lead && { leadId: lead.id, leadReviewVersion: lead.reviews[0]?.version ?? 0 }),
       }
       store.startResearchRun(run)
@@ -524,9 +468,6 @@ export async function exportResearchBrief(store: ResearchStore, panelId: string)
     ...brief.decisions.flatMap((decision) => [`### ${decision.title}`, '', `${decision.tag ?? (decision.status === 'closed' ? 'killed_lead' : 'general')} · ${decision.savedAt}`,
       '', decision.note, '', decision.nextAction, '']),
     '## Known dead ends', '', ...brief.deadEnds.map((item) => `- Scope ${item.scopeVersion} · ${item.text}`), '',
-    '## Verification results', '',
-    ...brief.verification.flatMap((item) => [`- ${item.status} · Scope ${item.scopeVersion} · Lead ${item.leadId}`,
-      item.detail, item.finding, '']),
     '## Suggested next steps', '', ...brief.nextSteps.map((item) => `- ${item}`), '',
   ].join('\n')
   return writeContext(directory, `kraflr-brief-${panel.id}-${randomUUID()}.md`, document)

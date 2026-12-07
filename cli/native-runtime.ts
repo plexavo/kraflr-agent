@@ -72,7 +72,7 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
       try{
         const agents=terminals.list(),research=store.activeResearch()
         for(const agent of agents.filter(item=>item.state==='running')){
-          const content=JSON.stringify(teamContext(agent,agents,research,store.listVerification(agent.panelId).records),null,2)
+          const content=JSON.stringify(teamContext(agent,agents,research),null,2)
           if(teamCache.get(agent.id)===content)continue
           await privateFile(join(scratch,agent.id,teamFileName),content+'\n');teamCache.set(agent.id,content)
         }
@@ -135,7 +135,7 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
       + 'For flexible handoffs, use `kraflr agent send <id-or-unique-name> "task"` without waiting and `kraflr agent inbox` to read saved messages/results. Kraflr delivers each reply to a `send` into your prompt as soon as you are idle, so you do not have to poll the inbox; use it only to review history. Parent and Child are coordination roles, not communication restrictions. Never create a waiting cycle or auto-approve a native request.\n'
       + 'Record leads with `kraflr agent lead --title "..." --path '+(panel.type==='web'?'"POST /api/export" (the endpoint) ':'"src/file.php" --lines 10-20 ')+'--why "what you saw" --hypothesis "the suspected broken check" --attack "who reaches it and how" --impact "what an attacker gains"` as soon as you have one. Each of hypothesis, attack and impact needs at least 12 characters. Add `--id <lead id>` to update a lead you already recorded. A final kraflr-result JSON block is optional.\n'
       + 'Start by reading the saved attack-surface map with `kraflr agent map`.'+(panel.type!=='web'?' It may already hold a Semgrep first pass Kraflr ran automatically; treat each hit as a reachability question to answer, not as a finding, most are noise.':'')+' If there is none, map the target as you work (entry points, authentication, trust boundaries, sinks, what you already tested) and save it with `kraflr agent map --file map.md` (write map.md in your session folder; add --append to extend it), so no later session repeats your recon.\n'
-      + 'You do not need Kraflr verification to report a result. State plainly how far you proved it (reasoned from code, reproduced live with a request and response, or reproduced with a control case) in --why. Kill a lead your own test ruled out with `kraflr agent kill <lead-id> --tested "what you tried and what came back" --reason "why that rules it out"` (for a dead end that was never a lead, leave out the ID and add --title and --path). The researcher decides on the rest and can reopen anything you killed.\n'
+      + 'There is no Kraflr verification procedure: verify however you judge best. State plainly how far you proved it (reasoned from code, reproduced live with a request and response, or reproduced with a control case) in --why. Kill a lead your own test ruled out with `kraflr agent kill <lead-id> --tested "what you tried and what came back" --reason "why that rules it out"` (for a dead end that was never a lead, leave out the ID and add --title and --path). The researcher decides on the rest and can reopen anything you killed.\n'
       + 'Use `kraflr agent note "plain English progress"` for a status update. Do not auto-approve native tool requests.\n'
       + terminalTeamInstructions+'\n'
       // Claude Code's Bash tool is Git Bash even on Windows; Cline and the others use the platform shell.
@@ -278,7 +278,7 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
     async selectWorkerModel(panel, id, value) { if (sessions.has(id)) throw new StoreError(409, 'Use the native Cline /model picker in its pane.'); return legacy.selectWorkerModel(panel, id, value) },
     async researchTurn(panel, id, text, version, signal) {
       const roster=terminals.list(),identity=roster.find(agent=>agent.id===id&&agent.panelId===panel)
-      if(identity)text='Verified Kraflr runtime context for this managed turn. You are inside Kraflr; use this current roster instead of assuming a failed shell command means no team. kraflr-result is a fenced reply format, never a callable tool.\n'+JSON.stringify(teamContext(identity,roster,store.activeResearch(),store.listVerification(panel).records))+'\n\n'+text
+      if(identity)text='Verified Kraflr runtime context for this managed turn. You are inside Kraflr; use this current roster instead of assuming a failed shell command means no team. kraflr-result is a fenced reply format, never a callable tool.\n'+JSON.stringify(teamContext(identity,roster,store.activeResearch()))+'\n\n'+text
       const session = sessions.get(id)
       if (!session) return secretRedactor([bridgeTokens.get(id)]).redact(await legacy.researchTurn(panel, id, text, version, signal))
       current(session)

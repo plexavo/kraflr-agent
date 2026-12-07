@@ -1,11 +1,9 @@
 import { open, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { RpcClient } from './ipc.ts'
-import { labRefusal } from './guard-client.ts'
 
 /** Claude Code lifecycle hook for Kraflr sessions. Reads one event on stdin, relays it to the runtime, and never changes a permission decision
- * except to deny three things Kraflr must track itself: untracked sub-agents, edits to a read-only source checkout, and starting a submitted
- * verification lab outside its approved run. It also passes back the runtime's reminders to record research (see recording.ts). */
+ * except to deny two things Kraflr must track itself: untracked sub-agents and edits to a read-only source checkout. It also passes back the runtime's reminders to record research (see recording.ts). */
 
 let raw = ''
 for await (const chunk of process.stdin) { raw += chunk; if (raw.length > 2 * 1024 * 1024) break }
@@ -67,8 +65,7 @@ try {
   const event = JSON.parse(raw || '{}') as Record<string, any>
   const name = String(event.hook_event_name ?? process.argv[2] ?? '')
   if (name === 'PreToolUse') {
-    const command = event.tool_name === 'Bash' ? event.tool_input?.command : undefined
-    const reason = denial(event) ?? (typeof command === 'string' ? await labRefusal(command, typeof event.cwd === 'string' ? event.cwd : '') : undefined)
+    const reason = denial(event)
     reply(reason ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } } : {})
     process.exit(0)
   }

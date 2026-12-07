@@ -1,5 +1,4 @@
 import type { ResearchLead } from './research-run.ts'
-import type { VerificationRecord } from './verification.ts'
 
 export const evidenceIdPattern = '^[a-f0-9-]{36}:(?:[0-9]{1,2}|source)$'
 export const leadStatuses = ['open', 'closed'] as const
@@ -20,7 +19,6 @@ export interface EvidencePage {
 }
 
 export interface EvidenceSummary {
-  verificationProgress?: import('./lead-verification.ts').LeadVerificationProgress
   id: string
   title: string
   path: string
@@ -79,6 +77,5 @@ export interface EvidenceLead extends EvidenceSummary, Omit<ResearchLead, 'id'> 
   deadEnds: string[]
   nextSteps: string[]
   reviews: LeadReview[]
-  verificationResults: VerificationRecord[]
   hasAcceptedFinding: boolean
 }

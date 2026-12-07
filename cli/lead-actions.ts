@@ -64,6 +64,20 @@ export function createLeadActions(store: ResearchStore, terminals: Pick<AgentTer
           'Record each real hit as its own lead with `kraflr agent lead` (do not record the Finding itself again). Time box: about 10 minutes. End with a plain summary of where you looked and what you found.', '', describe(lead)].join('\n') })
       return { agent: agent.label }
     },
+    /**
+     * The researcher's Verify button: a plain "verify this lead" to the Parent (or a Child when no Parent is running). No method is prescribed and
+     * nothing is approved or tracked; the agent checks it however it judges best and records the outcome itself with confirm or kill.
+     */
+    verify(panelId: string, leadId: string) {
+      const lead = store.readEvidence(panelId, leadId), panel = store.readPanel(panelId)
+      if (lead.tag !== 'lead' || lead.status === 'closed') throw new StoreError(409, 'Only an open lead can be sent for verification.')
+      const team = live(panelId, panel.scopeVersion), agent = team.find((item) => item.parent) ?? team[0]
+      if (!agent) throw new StoreError(409, 'No agent is running in this panel. Start one, then press Verify again.')
+      send({ panelId, scopeVersion: panel.scopeVersion, to: agent.id, key: `verify:${leadId}:${Date.now()}`, from: 'Researcher', objective: `Verify: ${lead.title}`, task: `Verify this lead: ${lead.title}`,
+        waiting: `Waiting for ${agent.label} to take the request`, done: 'Verify request delivered', failed: 'The verify request did not reach the agent', doneResult: 'Delivered',
+        text: [`Verify this lead (ID ${lead.id}).`, '', describe(lead)].join('\n') })
+      return { agent: agent.label }
+    },
     /** Hands a cross-account replay result to the Parent to confirm and, if it holds up, record as a lead — replay itself never writes a lead. */
     reportReplay(panelId: string, summary: string) {
       const panel = store.readPanel(panelId)

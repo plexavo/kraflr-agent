@@ -10,11 +10,7 @@ import type { SourcePreview, SourceReviewResult, SourceReviewRun } from '../shar
 import type { SavedAgentSession } from '../shared/agent-terminal.ts'
 import type { ResearchRun, SavedRepositorySuggestion } from '../shared/research-run.ts'
 import type { ActiveResearch, LeadCounts } from '../shared/investigation.ts'
-import { isAgentExecutor } from '../shared/verification.ts'
-import type { VerificationLease, VerificationRecord } from '../shared/verification.ts'
 import type { EvidenceLead, EvidenceSummary, EvidenceTag, LeadReview, SaveLeadReview } from '../shared/evidence.ts'
-import { isOpenLead } from '../shared/evidence.ts'
-import { leadVerification } from '../shared/lead-verification.ts'
 import { classifyAgentEvidence } from '../shared/security-lead.ts'
 import { evidenceSchema, evidenceStore } from './evidence-store.ts'
 import { decodeReport, looksLikeReport } from '../shared/report-text.ts'
@@ -391,23 +387,6 @@ export function openStore(filename: string) {
     SELECT leadId, status, note, nextAction, savedAt, tag, severity FROM lead_reviews
     WHERE panelId = ? ORDER BY savedAt DESC, version DESC LIMIT 8
   `)
-  const getFixture = database.prepare('SELECT panelId, leadId FROM verification_fixture WHERE singleton = 1')
-  const addFixture = database.prepare('INSERT INTO verification_fixture VALUES (1, ?, ?)')
-  const listTests = database.prepare('SELECT record FROM verification_runs WHERE panelId = ? ORDER BY rowid DESC LIMIT 30')
-  const leadTests = database.prepare("SELECT record FROM verification_runs WHERE panelId = ? AND json_extract(record, '$.leadId') IN (SELECT aliasId FROM evidence_links WHERE canonicalId = ?) ORDER BY rowid DESC LIMIT 30")
-  const leadPreparation = database.prepare("SELECT record FROM research_runs WHERE panelId = ? AND json_extract(record, '$.purpose') = 'verification' AND json_extract(record, '$.leadId') IN (SELECT aliasId FROM evidence_links WHERE canonicalId = ?) ORDER BY rowid DESC LIMIT 1")
-  const allTests = database.prepare('SELECT record FROM verification_runs ORDER BY rowid DESC LIMIT 26 OFFSET ?')
-  const getTest = database.prepare('SELECT record FROM verification_runs WHERE panelId = ? AND id = ?')
-  const addTest = database.prepare(`
-    INSERT OR IGNORE INTO verification_runs (id, panelId, scopeVersion, status, record) VALUES (?, ?, ?, 'pending', ?)
-  `)
-  const changeTest = database.prepare(`
-    UPDATE OR IGNORE verification_runs SET status = ?, record = ? WHERE id = ? AND status = ?
-  `)
-  const runningTests = database.prepare("SELECT record FROM verification_runs WHERE status = 'running'")
-  const cleanupTests = database.prepare(`SELECT record FROM verification_runs
-    WHERE json_extract(record, '$.cleanupPending') = 1
-      OR (status = 'interrupted' AND json_type(record, '$.cleanupPending') IS NULL)`)
 
   function readRun(row: unknown): ResearchRun {
     const run = JSON.parse((row as { record: string }).record) as ResearchRun
@@ -420,28 +399,6 @@ export function openStore(filename: string) {
       }
     }
     return run
-  }
-
-  function readVerification(row: unknown): VerificationRecord {
-    const record = JSON.parse((row as { record: string }).record) as VerificationRecord
-    return { ...record, leadId: evidence.resolve(record.panelId, record.leadId) }
-  }
-
-  function readTest(panelId: string, id: string) {
-    const row = getTest.get(panelId, id)
-    if (!row) throw new StoreError(404, 'Verification plan not found in this panel.')
-    return readVerification(row)
-  }
-
-  function fixture() {
-    return getFixture.get() as { panelId: string; leadId: string } | undefined
-  }
-
-  function currentVerification(record: VerificationRecord): VerificationRecord {
-    if (record.status !== 'pending') return record
-    if (record.scopeVersion !== readPanel(record.panelId).scopeVersion) return { ...record, status: 'stale' }
-    if (Date.parse(record.expiresAt) <= Date.now()) return { ...record, status: 'expired' }
-    return record
   }
 
   function writeScope(id: string, version: number, now: string, scope: ScopeInput) {
@@ -499,15 +456,12 @@ export function openStore(filename: string) {
     const maximum = Number(database.prepare('SELECT MAX(version) AS version FROM lead_reviews WHERE panelId = ? AND leadId IN (SELECT aliasId FROM evidence_links WHERE canonicalId = ?)').get(panelId, id)?.version ?? 0)
     if (reviews[0]) reviews[0] = { ...reviews[0], version: maximum }
     const status = reviews[0]?.status ?? 'open'
-    const verificationResults = leadTests.all(panelId, id).map(readVerification).map(currentVerification)
     const classification = evidenceTag.get(panelId, id) as { tag: EvidenceTag; hasAcceptedFinding: number } | undefined
     if (!classification) throw new StoreError(404, 'Evidence record not found in this panel.')
     const { tag } = classification
     const hasAcceptedFinding = Boolean(classification.hasAcceptedFinding)
     const createdAt = String(database.prepare('SELECT createdAt FROM evidence_items WHERE id = ?').get(id)!.createdAt)
-    const lead:EvidenceLead={ ...saved.data, id, status, tag, hasAcceptedFinding, reviews, verificationResults, createdAt }
-    const preparation=leadPreparation.get(panelId,id)
-    lead.verificationProgress=leadVerification(lead,readPanel(panelId).scopeVersion,preparation?readRun(preparation):undefined)
+    const lead:EvidenceLead={ ...saved.data, id, status, tag, hasAcceptedFinding, reviews, createdAt }
     return lead
   }
 
@@ -565,183 +519,12 @@ export function openStore(filename: string) {
         return readPanel(checkout.panelId)
       })
     },
-    verificationFixture: fixture,
-    setupVerificationFixture(scope: ScopeInput, lead: ResearchRun['leads'][number]) {
-      return transaction(database, () => {
-        const existing = fixture()
-        if (existing) return readPanel(existing.panelId)
-        const panelId = randomUUID()
-        const now = new Date().toISOString()
-        create.run(panelId, 'Verification fixture', 'source', now, now)
-        writeScope(panelId, 1, now, scope)
-        const run: ResearchRun = {
-          id: randomUUID(), panelId, parentId: '', parentName: 'Bundled verification fixture',
-          scopeVersion: 1, objective: 'Check whether one synthetic account can retrieve another account’s export.',
-          status: 'completed', phase: 'Baseline candidate saved', startedAt: now, endedAt: now,
-          summary: 'The fixture has a vulnerable version and a patched version for comparison.',
-          tasks: [], leads: [lead], deadEnds: [], nextSteps: ['Run the isolated export ownership probe.'],
-        }
-        addRun.run(run.id, panelId, JSON.stringify({ ...run, status: 'running' }))
-        saveRun.run(run.status, JSON.stringify(run), run.id)
-        evidence.research(run)
-        addFixture.run(panelId, `${run.id}:0`)
-        return readPanel(panelId)
-      })
-    },
-    listVerification(panelId: string, leadId?: string) {
-      readPanel(panelId)
-      if (leadId) leadId = readEvidence(panelId, leadId).id
-      const rows = leadId ? leadTests.all(panelId, leadId) : listTests.all(panelId)
-      const records = rows.map(readVerification).map(currentVerification)
-      const lab = fixture()
-      const fixtureLeadId = lab?.panelId === panelId ? lab.leadId : null
-      const target = leadId || fixtureLeadId
-      return { leadId: fixtureLeadId, canRequest: Boolean(target && readEvidence(panelId,target).verificationProgress?.canVerify), records }
-    },
-    verificationQueue(offset: number) {
-      const records = allTests.all(offset).map(readVerification)
-      return { records: records.slice(0, 25).map(currentVerification), more: records.length > 25 }
-    },
-    readTest,
-    addVerification(record: VerificationRecord, replacePrepared=false) {
-      return transaction(database, () => {
-        readSourceScope(record.panelId, record.scopeVersion)
-        const lead=readEvidence(record.panelId,record.leadId)
-        record.leadId=lead.id
-        record.leadReviewVersion=lead.reviews[0]?.version??0
-        if(replacePrepared){
-          if(!isOpenLead(lead)||lead.verificationProgress?.state==='verified')throw new StoreError(409,'This lead cannot queue another prepared test. Review its saved result or reopen it explicitly.')
-          const current=leadTests.all(record.panelId,lead.id).map(readVerification).map(currentVerification)
-          if(current.some(test=>test.status==='running'||test.cleanupPending))throw new StoreError(409,'Finish the running test and confirm cleanup before submitting a repaired plan.')
-          const existing=current.find(test=>test.status==='pending'&&test.planHash===record.planHash&&test.scopeVersion===record.scopeVersion)
-          if(existing)return existing
-          for(const previous of current.filter(test=>test.status==='pending')){
-            previous.status='stale';previous.finishedAt=new Date().toISOString();previous.detail='Replaced by a newly prepared plan. The replacement needs its own approval.'
-            changeTest.run(previous.status,JSON.stringify(previous),previous.id,'pending')
-          }
-        }
-        if (!addTest.run(record.id, record.panelId, record.scopeVersion, JSON.stringify(record)).changes) {
-          throw new StoreError(409, 'This verification request already exists.')
-        }
-        return record
-      })
-    },
-    resolveVerification(panelId: string, id: string, planHash: string, decision: 'approve' | 'deny' | 'cancel', note: string, saveFindingOnSuccess=false, agent?: { executor: 'parent' | 'child'; lease: VerificationLease }) {
-      return transaction(database, () => {
-        const record = readTest(panelId, id)
-        if (record.planHash !== planHash || record.status !== 'pending') throw new StoreError(409, 'This plan was already decided or has changed.')
-        if (decision !== 'cancel') {
-          readSourceScope(panelId, record.scopeVersion)
-          if (Date.parse(record.expiresAt) <= Date.now()) throw new StoreError(409, 'This plan expired. Queue a new verification plan.')
-          record.decision = { choice: decision, at: new Date().toISOString(), note, ...(decision==='approve'&&saveFindingOnSuccess?{saveFindingOnSuccess:true}:{}) }
-          if(decision==='approve'){
-            record.leadReviewVersion=readEvidence(panelId,record.leadId).reviews[0]?.version??0
-            record.executor=agent?.executor??'kraflr'
-            if(agent)record.lease=agent.lease
-          }
-        }
-        record.status = decision === 'approve' ? 'running' : decision === 'deny' ? 'denied' : 'cancelled'
-        if (record.status !== 'running') record.finishedAt = new Date().toISOString()
-        if (!changeTest.run(record.status, JSON.stringify(record), id, 'pending').changes) {
-          throw new StoreError(409, 'Another verification is already running.')
-        }
-        return record
-      })
-    },
-    finishVerification(record: VerificationRecord) {
-      return transaction(database,()=>{
-        const approved=readTest(record.panelId,record.id)
-        if(approved.status!=='running')return
-        delete record.finding
-        const observation=record.observation
-        const confirmed=observation&&('kind' in observation?observation.outcome==='reproduced'&&observation.controlPassed:observation.ownerStatus===200&&observation.ownerRecordReturned&&observation.foreignStatus===200&&observation.foreignRecordReturned)
-        const lead=readEvidence(record.panelId,record.leadId)
-        if(approved.decision?.saveFindingOnSuccess&&record.status==='reproduced'&&confirmed&&!record.cleanupPending&&readPanel(record.panelId).scopeVersion===record.scopeVersion&&isOpenLead(lead)&&(lead.reviews[0]?.version??0)===(approved.leadReviewVersion??0)){
-          record.finding={note:('Researcher approved this exact test and authorized saving a Finding only if reproduction and its control passed. '+(approved.decision.note||'')).slice(0,1200),acceptedAt:new Date().toISOString(),acceptance:'conditional'}
-        }
-        // An agent that ran the approved test also marks the lead: the approval authorized it. A hypothesis that did not
-        // reproduce with a passing control is killed, with the agent's own summary as the recorded reason.
-        const project=observation&&'kind' in observation?observation:undefined
-        if(project&&isAgentExecutor(approved.executor)&&approved.decision?.saveFindingOnSuccess&&record.status==='not_reproduced'&&project.controlPassed&&readPanel(record.panelId).scopeVersion===record.scopeVersion&&isOpenLead(lead)&&(lead.reviews[0]?.version??0)===(approved.leadReviewVersion??0)){
-          const who=approved.lease?.agentLabel??'The agent'
-          record.killedLead={note:`${who} ran the approved test: the hypothesis did not reproduce and the control passed. ${project.summary}`.slice(0,1200),killedAt:new Date().toISOString()}
-        }
-        if(changeTest.run(record.status,JSON.stringify(record),record.id,'running').changes){
-          if(record.finding)insertLeadReview.run(record.panelId,lead.id,(lead.reviews[0]?.version??0)+1,'open',record.finding.note,lead.reviews[0]?.nextAction??'',record.finding.acceptedAt,'finding',null)
-          else if(record.killedLead)insertLeadReview.run(record.panelId,lead.id,(lead.reviews[0]?.version??0)+1,'closed',record.killedLead.note,'',record.killedLead.killedAt,'killed_lead',null)
-        }
-      })
-    },
-    /** The researcher closes an unfinished or failed test. The agent has to ask for a fresh approval before it can run anything again. */
-    dismissVerification(panelId: string, id: string, note: string) {
-      return transaction(database, () => {
-        const record = readTest(panelId, id)
-        if (!['error', 'interrupted', 'inconclusive'].includes(record.status)) throw new StoreError(409, 'Only a failed or inconclusive test can be cancelled this way.')
-        const previous = record.status
-        record.status = 'cancelled'
-        record.detail = note
-        record.finishedAt = new Date().toISOString()
-        delete record.lease
-        changeTest.run(record.status, JSON.stringify(record), id, previous)
-        return record
-      })
-    },
-    /** Hand a running test to another agent, for example after its first agent hit a usage limit. The lease clock keeps running. */
-    reassignVerificationLease(panelId: string, id: string, lease: VerificationLease, executor: 'parent' | 'child') {
-      return transaction(database, () => {
-        const record = readTest(panelId, id)
-        if (record.status !== 'running' || !isAgentExecutor(record.executor)) throw new StoreError(409, 'This test is not waiting for an agent.')
-        record.lease = lease
-        record.executor = executor
-        changeTest.run(record.status, JSON.stringify(record), id, 'running')
-        return record
-      })
-    },
-    interruptVerification() {
-      return transaction(database, () => runningTests.all().map(readVerification).map((record) => {
-        record.status = 'interrupted'
-        // Only Kraflr's own runner leaves a container behind to clean up; an agent-run test never had one.
-        record.cleanupPending = !isAgentExecutor(record.executor)
-        record.detail = 'Kraflr stopped before a result was recorded. A new plan requires a fresh approval.'
-        record.finishedAt = new Date().toISOString()
-        changeTest.run(record.status, JSON.stringify(record), record.id, 'running')
-        return record.id
-      }))
-    },
-    pendingVerificationCleanup: () => cleanupTests.all().map(readVerification),
-    recordVerificationCleanup(panelId: string, id: string, complete: boolean) {
-      const record = readTest(panelId, id)
-      const previous = record.status
-      record.cleanupPending = !complete
-      if (!complete) record.status = 'error'
-      record.detail = complete
-        ? previous === 'interrupted'
-          ? 'The previous test was interrupted. Container cleanup is confirmed; request a fresh plan.'
-          : 'Container cleanup is now confirmed. Request a fresh approval to try this test again.'
-        : 'Container cleanup is unconfirmed. New verification runs are blocked until Docker confirms the container is gone; Kraflr retries automatically.'
-      changeTest.run(record.status, JSON.stringify(record), id, previous)
-      return record
-    },
-    acceptVerificationFinding(panelId: string, id: string, note: string) {
-      return transaction(database, () => {
-        const record = readTest(panelId, id)
-        if (record.status !== 'reproduced') throw new StoreError(409, 'A reproduced result is required to accept a finding.')
-        if (record.finding) throw new StoreError(409, 'This result already has an accepted finding.')
-        record.finding = { note, acceptedAt: new Date().toISOString() }
-        changeTest.run(record.status, JSON.stringify(record), id, 'reproduced')
-        const lead = readEvidence(panelId, record.leadId)
-        const latest = lead.reviews[0]
-        insertLeadReview.run(panelId, lead.id, (latest?.version ?? 0) + 1, 'open', note, latest?.nextAction ?? '',
-          record.finding.acceptedAt, 'finding', null)
-        return record
-      })
-    },
     listEvidence(panelId: string, offset: number, tag?: EvidenceTag) {
       readPanel(panelId)
       const rows = leadPage.all(panelId, tag ?? null, tag ?? null, offset) as unknown as EvidenceSummary[]
       const counts: Record<EvidenceTag, number> = { general: 0, lead: 0, killed_lead: 0, finding: 0 }
       for (const row of leadTags.all(panelId) as unknown as { tag: EvidenceTag; total: number }[]) counts[row.tag] = row.total
-      return { leads: rows.slice(0, 25).map(row=>({...row,verificationProgress:readEvidence(panelId,row.id).verificationProgress})), more: rows.length > 25, counts }
+      return { leads: rows.slice(0, 25), more: rows.length > 25, counts }
     },
     openLeadsForBrief(panelId: string) {
       return openLeadBrief.all(panelId) as unknown as EvidenceSummary[]
@@ -782,7 +565,7 @@ export function openStore(filename: string) {
           throw new StoreError(400, 'The evidence tag and lead state do not match.')
         }
         if (tag === 'finding' && !lead.hasAcceptedFinding) {
-          // The researcher is the only gate. A Finding needs no Docker verification: the evidence they record and their acceptance make it one.
+          // The researcher is the only gate: the evidence they record and their acceptance make it a Finding.
           if (!note) throw new StoreError(400, 'Record the evidence that confirms this Finding and how you confirmed it.')
         }
         if (lead.tag === 'finding' && tag !== 'finding' && !note) {
@@ -863,22 +646,6 @@ export function openStore(filename: string) {
         const changed = Boolean(saveRun.run(run.status, JSON.stringify(run), run.id).changes)
         if (changed) evidence.research(run)
         return changed
-      })
-    },
-    linkRecoveredVerification(panelId: string, runId: string, verificationId: string) {
-      return transaction(database, () => {
-        const row = getRun.get(panelId, runId,panelId,runId)
-        if (!row) throw new StoreError(404, 'Research run not found.')
-        const run = readRun(row)
-        if (run.status === 'running' || run.purpose !== 'verification') throw new StoreError(409, 'Finish or stop this preparation before recovering its lab.')
-        readSourceScope(panelId, run.scopeVersion)
-        const record = readTest(panelId, verificationId)
-        if (!run.leadId || record.leadId !== readEvidence(panelId, run.leadId).id || record.scopeVersion !== run.scopeVersion) throw new StoreError(409, 'This verification belongs to another lead or scope.')
-        run.verificationId = verificationId
-        // Keep the original status, failure phase, timestamps and full report as historical facts.
-        database.prepare('UPDATE research_runs SET record = ? WHERE panelId = ? AND id = ? AND status <> ?')
-          .run(JSON.stringify(run), panelId, runId, 'running')
-        return run
       })
     },
     interruptResearchRuns() {

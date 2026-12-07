@@ -52,19 +52,6 @@ if(command==='--core'){
     else if(sub==='inbox')result=await rpc.call('inbox')
     else if(sub==='ask'||sub==='send'){const to=args.shift();result=await rpc.call(sub,{to,text:args.join(' ')},0x7fffffff)}
     else if(sub==='note')result=await rpc.call('note',{text:args.join(' ')})
-    else if(sub==='verification'){
-      const operation=args.shift()??'status',target=args.shift()
-      if(operation==='report'){result=await rpc.call('verification',{operation,target,payload:await scratchFile(args,'verification report <test-id> --file result.json',16_000)})}
-      else if(operation==='fail'){
-        // --message says what went wrong; --file adds container or build output from the session scratch folder.
-        const words:string[]=[];let file:string[]|undefined,inMessage=false
-        for(let i=0;i<args.length;i++){const arg=args[i]!;if(arg==='--message'){inMessage=true;continue}if(arg==='--file'){file=['--file',args[++i]??''];inMessage=false;continue}if(inMessage)words.push(arg)}
-        const message=words.join(' ').trim()
-        const output=file?await scratchFile(file,'verification fail <test-id> --message "…" --file output.txt',16_000):''
-        result=await rpc.call('verification',{operation,target,payload:JSON.stringify({message,output})})
-      }
-      else result=await rpc.call('verification',{operation,target})
-    }
     else if(sub==='map'){
       // `map` reads the saved attack-surface map. `map --file map.md` (from the session folder) or `map --text "..."` saves one; add --append to extend it.
       const append=args.includes('--append'),rest=args.filter(arg=>arg!=='--append')
@@ -101,7 +88,7 @@ if(command==='--core'){
       }
       else throw new Error('kraflr agent browser <tabs|fetch> [...]')
     }
-    else throw new Error('Agent commands: context, team, ask/send <id or name> <message>, inbox, note <message>, map [--file map.md | --text "..."] [--append], lead --title "..." --path "..." [--lines 10-20] --plain "plain-English, non-expert reader" --why "technical" --hypothesis "..." --attack "..." --impact "..." [--id <lead id>], confirm <lead-id> --proof "..." --control "..." --severity critical|high|medium|low [--proof-file output.txt], kill <lead-id> --tested "..." --reason "..." (or --title "..." --path "..." instead of the ID), record --file report.json, browser <tabs|fetch <url> [--method M] [--header "Name: value"] [--body "..." | --body-file file.txt] [--tab <tab-id>]>, verification <status|plan|prepare|recover|run|retry|docker|report|fail> [saved-id].')
+    else throw new Error('Agent commands: context, team, ask/send <id or name> <message>, inbox, note <message>, map [--file map.md | --text "..."] [--append], lead --title "..." --path "..." [--lines 10-20] --plain "plain-English, non-expert reader" --why "technical" --hypothesis "..." --attack "..." --impact "..." [--id <lead id>], confirm <lead-id> --proof "..." --control "..." --severity critical|high|medium|low [--proof-file output.txt], kill <lead-id> --tested "..." --reason "..." (or --title "..." --path "..." instead of the ID), record --file report.json, browser <tabs|fetch <url> [--method M] [--header "Name: value"] [--body "..." | --body-file file.txt] [--tab <tab-id>]>.')
     console.log(JSON.stringify(result,null,2))
   }finally{rpc.close()}
 }else{
@@ -118,7 +105,7 @@ if(command==='--core'){
   }
   if(command==='doctor'){
     const{resolveAgent}=await import('../server/agent-terminals.ts')
-    console.log(JSON.stringify({node:process.versions.node,platform:process.platform,interactive:Boolean(process.stdin.isTTY),dataDir,nativeTerminal:nativeTerminalProblem()??'ok',opencode:Boolean(resolveAgent('opencode')),cline:Boolean(resolveAgent('cline')),claude:Boolean(resolveAgent('claude')),docker:(await(await import('../server/verification-runner.ts')).dockerVerificationRunner.available()).detail,terminalParser:existsSync(join(root,'node_modules','@xterm','headless'))},null,2))
+    console.log(JSON.stringify({node:process.versions.node,platform:process.platform,interactive:Boolean(process.stdin.isTTY),dataDir,nativeTerminal:nativeTerminalProblem()??'ok',opencode:Boolean(resolveAgent('opencode')),cline:Boolean(resolveAgent('cline')),claude:Boolean(resolveAgent('claude')),terminalParser:existsSync(join(root,'node_modules','@xterm','headless'))},null,2))
   }else{
     if(!['tui','attach','status','panels','stop'].includes(command))throw new Error('Unknown command. Use kraflr --help.')
     const rpc=await connect(command!=='stop'&&command!=='status'&&command!=='attach')

@@ -15,13 +15,9 @@ import { openCodeSourceEngine } from './source-review-engine.ts'
 import type { SourceReviewEngine } from './source-review-engine.ts'
 import { evidenceIdPattern, evidenceTags, leadStatuses } from '../shared/evidence.ts'
 import type { EvidenceTag, SaveLeadReview } from '../shared/evidence.ts'
-import { registerVerification } from './verification.ts'
-import { dockerVerificationRunner } from './verification-runner.ts'
-import type { VerificationRunner } from './verification-runner.ts'
 import { researchBrief } from './research-brief.ts'
 import { exportResearchBrief } from './research-team.ts'
 import { createRepositoryCheckouts } from './repository-checkout.ts'
-import { registerLabPreparations } from './lab-preparation.ts'
 
 const panelParams = {
   type: 'object',
@@ -73,16 +69,12 @@ type SaveScopeBody = Omit<SaveScopeInput, 'scope'> & {
 }
 
 interface AppOptions {
-  onVerificationResult?:(record:import('../shared/verification.ts').VerificationRecord)=>void
-  onVerificationGrant?:(record:import('../shared/verification.ts').VerificationRecord)=>void
-  verificationLeaseMs?:number
   onResearchTeam?:(team:ReturnType<typeof createResearchTeam>)=>void
   /** Opt in to turning a direct Parent conversation into a coordinated run with child tasks. Off by default: a Parent works like a plain session. */
   coordinateDirectTurns?:boolean
   openCode?: OpenCode | null
   terminals?: AgentTerminals
   sourceReviewEngine?: SourceReviewEngine
-  verificationRunner?: VerificationRunner
 }
 
 const emptyBody = { type: 'object', additionalProperties: false }
@@ -147,31 +139,15 @@ export function buildApp(store: ResearchStore, port: number, options: AppOptions
   app.post<{ Params: PanelParams }>('/api/panels/:id/research-brief/export', {
     schema: { params: panelParams, body: emptyBody },
   }, async ({ params }) => exportResearchBrief(store, params.id))
-  const verificationRunner = options.verificationRunner ?? dockerVerificationRunner
-  registerVerification(app, store, verificationRunner, options.onVerificationResult, {
-    // Only a live, current-scope agent with a working chat may be asked to run an approved test; one that already stopped cannot.
-    resolve: (panelId, scopeVersion, executor, agentId) => {
-      const live = (options.terminals?.list() ?? []).filter((item) => item.panelId === panelId && item.chat && item.state === 'running' &&
-        item.scopeVersion === scopeVersion && !item.modelSelectionRequired && !item.stoppage)
-      if (executor === 'parent') return live.find((item) => item.parent)
-      const children = live.filter((item) => !item.parent)
-      if (agentId) return children.find((item) => item.id === agentId)
-      if (children.length > 1) throw new StoreError(409, 'Choose which Child agent verifies this test.')
-      return children[0]
-    },
-    onGrant: options.onVerificationGrant,
-    leaseMs: options.verificationLeaseMs,
-  })
   app.get('/api/investigation', async () => ({
     sessions: await options.terminals?.dashboardSessions() ?? [],
     counts: store.countLeads(), research: store.activeResearch(),
   }))
   app.get<{ Params: PanelParams }>('/api/panels/:id/repository-suggestion', { schema: { params: panelParams } },
     async ({ params }) => store.latestRepositorySuggestion(params.id))
-  const team = options.terminals ? createResearchTeam(store, options.terminals, (plan) => verificationRunner.available(plan), options.coordinateDirectTurns) : null
+  const team = options.terminals ? createResearchTeam(store, options.terminals, options.coordinateDirectTurns) : null
   if(team)options.onResearchTeam?.(team)
   if (options.terminals && team) registerAgentRoutes(app, store, options.terminals, team, repositories)
-  if (options.terminals && team) registerLabPreparations(app, store, options.terminals, team, repositories, (plan) => verificationRunner.available(plan))
   app.post<{ Params: PanelParams }>('/api/panels/:id/checkout', { schema: { params: panelParams, body: emptyBody } },
     async ({ params }) => repositories.prepare(params.id))
   app.addHook('preClose', async () => repositories.close())

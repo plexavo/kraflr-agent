@@ -80,6 +80,21 @@ test('variants are hunted only from an accepted Finding, by a Child or the Paren
   store.close()
 })
 
+test('Verify only nudges: a plain "verify this lead" to the Parent, or a Child when no Parent runs, with no method prescribed', async () => {
+  const { store, panel, parent, child, id } = await setup()
+  const sent: { to: string; text: string }[] = []
+  const actions = createLeadActions(store, { list: () => [parent, child] }, (request) => { sent.push(request) })
+  assert.equal(actions.verify(panel.id, id).agent, 'Parent'); assert.equal(sent[0]!.to, parent.id)
+  assert.match(sent[0]!.text, /^Verify this lead/); assert.match(sent[0]!.text, /SSRF in the importer/)
+  assert.doesNotMatch(sent[0]!.text, /docker|approv/i, 'no method or approval step is imposed')
+  assert.equal(store.readEvidence(panel.id, id).reviews.length, 0, 'a nudge changes nothing on the lead')
+  assert.equal(createLeadActions(store, { list: () => [child] }, (request) => { sent.push(request) }).verify(panel.id, id).agent, 'Child')
+  assert.throws(() => createLeadActions(store, { list: () => [] }, () => {}).verify(panel.id, id), /No agent is running/)
+  store.saveLeadReview(panel.id, id, { expectedVersion: 0, status: 'closed', note: 'Not exploitable', nextAction: '' })
+  assert.throws(() => actions.verify(panel.id, id), /Only an open lead/)
+  store.close()
+})
+
 test('a delivery to a Child does not wait for the Parent’s own run, so a challenge runs in parallel', async () => {
   const { store, panel, parent, child } = await setup()
   const calls: string[] = []

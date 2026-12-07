@@ -165,64 +165,27 @@ What it does **not** do, so you can judge how far to trust it:
 1. Create a panel and choose the **type of security research**. **Open-source code review** asks for the target name, its official repository URL or a clean local Git clone, and an absolute research workspace folder, plus read-only or read/write access and restrictions; source preparation records the exact Git commit automatically. **Web application testing** asks for the target name, the **authorized targets** (domains such as `app.example.com`, wildcards such as `*.example.com`, hosts with a port, or URLs with a path), the **rules of engagement** (write them in the form, link to them, or choose a text file, which is read and saved with the scope), and the workspace folder, plus whether state-changing tests are allowed and any restrictions. A web panel has no repository to clone. Every agent receives the targets and the rules, is told to test nothing else, and is told how to handle a link it has to read itself. Kraflr records and shows the authorized targets; it cannot stop an agent's own tools from reaching a host, so the rules are a brief to the agent and a record for you, not a firewall.
 2. Open Agents and start OpenCode, Cline or Claude Code. Created agents appear as live panes inside their research panel. The workspace allows **four live agents total**. Choose **Parent** or **Child** when creating the session. The first session defaults to Parent; later sessions default to Child. Choosing another Parent replaces the previous one when no research or exchange is active. Each pane and sidebar entry shows its role. Any of the three CLIs can fill either role, including two sessions of the same agent.
 3. Use the CLI's native model picker and sign-in. Cline and Claude Code use `/model`. OpenCode can use Agent controls for verified model confirmation; a successful direct native reply also confirms the model actually used, without switching providers or models. A Claude Code session starts free: its tools are pre-allowed, so it works like a plain Claude Code session and does not ask before each action (set `KRAFLR_PERMISSIONS=ask` before starting `kraflr` to bring Claude Code's own approval prompts back). OpenCode and Cline keep their own permission behaviour, visible in their pane.
-4. Select **Kickoff prompt** to send a research prompt built from your saved scope. For a code review it names the repository, access and restrictions; for a web test it lists the authorized targets and the rules of engagement. In both, the Parent works alone and freely, and a Child is used only if the Parent decides it saves time (`kraflr agent send`). Send it as it is, or add an instruction first. You can also type the objective directly in the **Parent terminal**. Kraflr never assigns a Child work on its own, including during lab preparation. Replies stay in the native terminals; **Research record** retains the full parent/child exchange. The Team line shows progress or why a child is waiting.
+4. Select **Kickoff prompt** to send a research prompt built from your saved scope. For a code review it names the repository, access and restrictions; for a web test it lists the authorized targets and the rules of engagement. In both, the Parent works alone and freely, and a Child is used only if the Parent decides it saves time (`kraflr agent send`). Send it as it is, or add an instruction first. You can also type the objective directly in the **Parent terminal**. Kraflr never assigns a Child work on its own. Replies stay in the native terminals; **Research record** retains the full parent/child exchange. The Team line shows progress or why a child is waiting.
 5. Agents report project-specific security hypotheses into Leads. Background facts remain General evidence, accessible through **Research record**. Stable evidence identities prevent exact duplicates. Matching titles/files with overlapping citations update the same lead even if the agent narrows its line range. Existing overlapping duplicates are reconciled on startup while preserving aliases, reviews and test history. Distinct titles/files or disjoint citations stay separate. A recorded lead is a claim; it becomes a Finding only through the three routes above.
-6. Open a Lead → **Verify** to start its lab preparation immediately. The lead animates as **Verifying** (yellow); **Verification progress** follows the lab, approval, execution and outcome. When the exact Docker plan is ready, a **pop-up** shows it, even while you are typing into an agent. Approve it with **Parent verification · mark Finding or killed lead** or **Child verification · mark Finding or killed lead**. That agent runs the container in its own shell and reports the result; Kraflr then marks the lead from the report: a reproduced result with a passing control becomes a **Finding** (green), a result that did not reproduce with a passing control **kills the lead**, and anything else stays a lead. Kraflr does not run researched tests itself. No second chat prompt is needed. Agents build and debug the lab on their own; any permission prompt a CLI shows is still your decision. Docker must be running; a built image or an agent's claim alone never confirms anything.
+6. Agents verify leads themselves, however they judge best: a manual request, a script, a local build or a container they set up, or anything else that gives reliable evidence. Kraflr prescribes no method and has no approval step for it; the agent records the outcome with `kraflr agent confirm` or `kraflr agent kill`. If a lead sits unchecked, open it and choose **Verify**: that sends the Parent (or a Child, when no Parent is running) a plain "Verify this lead" with the lead's details, nothing more.
 
 For an unknown repository, leave its URL blank and add a discovery note. Ask the parent to find it, then use **Review repository** in Scope to review and save its suggestion. Changing scope stops that panel's earlier-scope agents and interrupts research/tests while preserving completed work.
 
-For a pending test, typing **I approve** in the Parent pane reopens Kraflr's exact-plan review. The phrase alone does not execute anything; choose Parent or Child verification after reviewing the plan.
-
-### When a test hits an error
-
-A failure after approval (a build or config error, a missing file, a crashed or malformed harness, an agent that never reports) turns the lead and the progress line **red** (**Error faced**) and opens a pop-up with the failure, its exit code and its output. You choose:
-
-A lab problem does not wait for you: the Parent repairs the lab, rebuilds and submits the new plan, which comes back as a fresh approval. After two failed repairs it stops and waits. The pop-up offers:
-
-- **Inform agent**: use it if the agent has stopped. The Parent analyses the error, repairs the existing lab, rebuilds, updates `kraflr-verification.json` and asks for approval again. While it works the lead reads **Analysing verification error**. A repair that leaves the image and command unchanged is rejected, because the same test would fail the same way.
-- **Cancel verification**: the test is closed and nothing more runs. The agent must ask for approval again before it runs anything else.
-
-A container failure reports its own exit code and output, and a result printed in the wrong shape names the exact field to fix, so the agent repairs the lab instead of guessing.
-
-A Dockerfile edit does not modify an immutable image. The Parent must rebuild the image and update the existing lab's `kraflr-verification.json`. **Review repaired plan** then adopts that checkpoint, checks the replacement image and presents a fresh approval. Pending obsolete plans are superseded, and their approval cannot transfer. Agents submit the checkpoint with `kraflr agent verification recover <preparation-id>`; a new image mentioned only in chat is not a submitted plan. Status tools distinguish a finished error from a running test.
-
 Cline and Claude Code readiness follows their actual native composer and lifecycle events. Mouse interaction does not make an idle teammate unavailable; clearing a draft or closing a menu restores readiness automatically. Active work, permission requests, questions, menus and unsent drafts block automatic prompt delivery. The pane displays the reason. **Mark native prompt ready** remains a checked fallback and cannot bypass those states.
-
-## Agent-run verification
-
-**The lab guard.** Agents build, rebuild and smoke-test labs freely. Writing `kraflr-verification.json` submits a lab: while its lead is open, that image (by ID or tag), a mount of its lab folder and its compose file start only through the exact approved command, run by the agent you chose. A chat message such as "run the docker" is not an approval; typing it in the Parent pane opens the plan for review. Claude Code and Cline check each shell command through their pre-tool hooks and refuse the rest, and the refusal appears in Traffic. OpenCode has no such hook here: its own permission prompt and instructions apply. This is a guardrail, not a sandbox — a script that calls Docker indirectly, or a rebuilt copy under another image ID, is not seen.
-
-Every researched lead is verified by an agent you choose at approval, and that agent also marks the result. There is no Kraflr-run path for them.
-
-- **Parent verification** and **Child verification**. Kraflr leases the approved test to that agent for 30 minutes and delivers it with the exact steps. With more than one Child you pick which one; an agent that already stopped is never offered.
-- The agent runs `kraflr agent verification docker <test-id>`, which prints the exact approved `docker run` command (read-only root, no network, no host mounts, dropped capabilities, no new privileges, 256 MiB, one CPU, 64 processes, 60 seconds and a bounded 64 MiB scratch `/tmp`). It runs that command in its own shell, where your native permission prompt applies, then submits `kraflr agent verification report <test-id> --file result.json`.
-- If anything stops the test the agent runs `kraflr agent verification fail <test-id> --message "what went wrong"` (optionally `--file output.txt`). That is the **Error faced** state above.
-- Kraflr marks the lead from the report. Reproduced with a passing control: Finding. Not reproduced with a passing control: killed lead, with the agent's summary as the recorded reason. A failed control, an inconclusive result or an error never creates a Finding or kills a lead.
-- A Child's result is also sent to the Parent so it can explain it to you.
-
-An agent-reported result is labeled as such: Kraflr cannot see what an agent ran in its own shell, so it checks only the lease holder, that the reported image is the approved image and that the observation is well formed. Approving is what authorizes the agent to mark the lead; you can reopen a killed lead from its tag at any time and its history is kept. A lease ends when the agent reports or fails, you cancel, the scope changes, Kraflr shuts down or 30 minutes pass. Kraflr's own Docker runner remains only for the bundled self-test fixture and for inspecting an image's labels when a plan is queued; set `KRAFLR_DOCKER_HOST` to a local `npipe://` or `unix://` address if your engine is not the Docker Desktop default.
 
 ## Agents that stop
 
-When an agent hits a usage or rate limit, is rejected by its provider, or exits without being stopped from Kraflr, its marker turns **red** and a pop-up names the agent and the reason. Choose **Hand saved context to <agent>** to give a running teammate the stopped agent's saved assignments, its latest replies, the research brief and any verification test it was approved to run (that approval moves to the new agent, which receives its own grant). Hands-over can also be started later from **Agent controls**. A stoppage is announced once and clears when the agent completes a turn again.
+When an agent hits a usage or rate limit, is rejected by its provider, or exits without being stopped from Kraflr, its marker turns **red** and a pop-up names the agent and the reason. Choose **Hand saved context to <agent>** to give a running teammate the stopped agent's saved assignments, its latest replies, and the research brief. Hands-over can also be started later from **Agent controls**. A stoppage is announced once and clears when the agent completes a turn again.
 
 ## Replies between agents
 
 A reply to `kraflr agent send` is delivered into the asking agent's prompt as soon as that agent is idle, one delivery at a time per agent, so a Parent no longer has to be told to check its inbox. `kraflr agent ask` still returns its answer directly, and `kraflr agent inbox` remains for reviewing history.
 
-### Optional Docker verification needs the real stack
-
-Docker verification is optional (you can accept a Finding without it). When you do ask for it, a shimmed run is not a verification. The prompt an agent receives when you click **Verify** requires the real application at the recorded commit, its real database server (for WordPress a real MySQL or MariaDB, not SQLite) and the project's real install or bootstrap flow, with nothing shimmed, stubbed or swapped. The agent's report must include an `environment` statement: `fidelity` (`full` or `partial`), what was `real` and what was `substituted`. Only `full`, with the real components named and nothing substituted, can create a Finding or kill a lead. A partial or unstated environment is saved as **inconclusive** with the agent's own description, and the result pop-up shows the statement. This is self-reported, so read it.
-
-A faithful stack needs more than the defaults, so a plan can ask for resources in a `limits` object: memory 128–4096 MiB, CPUs 0.5–4, processes 32–512, 10–900 seconds and 16–4096 MiB of scratch space (never more than the memory, because it is held in memory). The approval pop-up shows the exact numbers and flags anything above the defaults. Network stays off, so the image must contain every dependency.
-
-Optional Docker verification is built for code review. Web application panels do not start it; accept or kill their leads from the evidence the agent recorded.
-
 ## Claude Code
 
 Claude Code runs in a native pane like Cline. Kraflr starts it with a session-only `--settings` file, so your own Claude Code configuration is never edited:
 
-- Lifecycle hooks (`SessionStart`, `UserPromptSubmit`, `Stop`, `StopFailure`, `PreToolUse`) report prompts and finished turns to Kraflr. `PreToolUse` denies untracked sub-agents in an ask session, edits to a read-only source checkout, and starting a submitted lab outside its approved run.
+- Lifecycle hooks (`SessionStart`, `UserPromptSubmit`, `Stop`, `StopFailure`, `PreToolUse`) report prompts and finished turns to Kraflr. `PreToolUse` denies untracked sub-agents in an ask session and edits to a read-only source checkout.
 - Permission mode stays `default` and bypass mode is disabled for the session. Native approvals remain yours.
 - The first time you use a research panel, Claude Code asks whether you trust its working folder. Its default answer is **No, exit**: choose **Yes, I trust this folder**. Kraflr treats that dialog as a blocked prompt and never answers it. All Claude sessions of a panel share one folder, so you answer once per panel.
 - Your normal Claude Code sign-in is used. An `ANTHROPIC_API_KEY` in your environment is **not** forwarded, because it would override your subscription login and switch usage to metered API billing. To pass chosen variables on purpose, set `KRAFLR_CLAUDE_ENV` to a comma-separated list such as `ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL`.
@@ -247,24 +210,15 @@ kraflr agent record --file report.json
 kraflr agent lead --title "..." --path "..." --plain "non-expert sentence or two" --why "technical detail" --hypothesis "..." --attack "..." --impact "..."
 kraflr agent confirm <lead-id> --proof "..." --control "..." --severity critical|high|medium|low
 kraflr agent map [--file map.md]
-kraflr agent verification status [test-or-lead-id]
-kraflr agent verification plan <test-id>
-kraflr agent verification prepare <lead-id>
-kraflr agent verification recover <preparation-id>
-kraflr agent verification run <test-id>
-kraflr agent verification retry <test-id>
-kraflr agent verification docker <test-id>
-kraflr agent verification report <test-id> --file result.json
-kraflr agent verification fail <test-id> --message "what went wrong"
 ```
 
-Verification commands read the real saved state. The Parent can prepare or recover a lab and ask for a fresh approval; Children can read status and plans. `run` reports whether the plan awaits approval, is executing or has finished: it cannot grant approval or start a container. Only the agent you chose when approving a test can use `docker`, `report` and `fail` for it, only with the approved image and isolation. Notifications wait for a clear prompt and preserve drafts and native permissions. Full replies are saved in Research record, without creating evidence from status text.
+Notifications wait for a clear prompt and preserve drafts and native permissions. Full replies are saved in Research record, without creating evidence from status text.
 
 Parent and Child are coordination roles: any same-panel teammate can contact another. `ask` waits for the answer; `send` returns a queued exchange ID immediately, and `inbox` shows requests, status and replies. Unique names and session IDs work; `parent` and `child` aliases work when unambiguous. Messages wait for an available prompt and never answer permissions or overwrite drafts. A maximum of sixteen pending exchanges per panel prevents an unbounded queue. Cancel a pending exchange through Record.
 
 `kraflr-result` is a fenced JSON reply format, not a callable tool or executable command; valid evidence is captured from the reply. Record retains who assigned each task.
 
-The bridge checks live agent identity, scope and panel membership. It cannot approve tests or invoke owner administration; the only Finding it can create is a labelled `confirm`. Waiting handoff cycles are rejected. Notes update the dashboard; durable research belongs in reports. During a tracked run, agents return their report to that assignment instead of saving a duplicate record.
+The bridge checks live agent identity, scope and panel membership. It cannot invoke owner administration; the only Finding it can create is a labelled `confirm`. Waiting handoff cycles are rejected. Notes update the dashboard; durable research belongs in reports. During a tracked run, agents return their report to that assignment instead of saving a duplicate record.
 
 A direct conversation with the Parent stays a plain session: Kraflr starts no team run from it and asks no Child to review it. The Parent delegates with `kraflr agent send` when it chooses to.
 
@@ -293,9 +247,9 @@ All of these refuse while agents are running, stop an idle runtime first, and ac
 Keep research workspaces on the Linux filesystem, not under `/mnt/c/...`: file permissions and speed are correct there. You need:
 
 - **Git.** Running from source also needs Node 26.13.1 or newer 26.x, pnpm 12, Python 3, make and a C++ compiler; the installer needs none of these.
-- **Docker access for your user** (`docker ps` works without sudo; join the `docker` group otherwise). Docker Desktop with WSL integration or a Docker engine inside the distro both work; Kraflr finds `/var/run/docker.sock`, or use `KRAFLR_DOCKER_HOST=unix:///path`. Verification images are built and run by your agents with this engine.
+- Optional: **Docker access for your user** (`docker ps` works without sudo), if you want agents to build and run labs in containers. Kraflr itself does not use Docker.
 - **The agent CLIs installed inside Linux** (`claude`, `cline`, `opencode`) and signed in there. Windows installs and sign-ins do not carry over. Kraflr looks on `PATH` and in `~/.local/bin`, `~/.opencode/bin` and the npm global `bin`; `KRAFLR_CLAUDE_EXE`, `KRAFLR_CLINE_EXE` and `KRAFLR_OPENCODE_EXE` override it.
-- A terminal with 24-bit color and mouse reporting (Windows Terminal is fine). `kraflr doctor` prints what it found, including Docker.
+- A terminal with 24-bit color and mouse reporting (Windows Terminal is fine). `kraflr doctor` prints what it found.
 - Optional: `semgrep` on `PATH` (background first pass and the `semgrep_scan` gateway tool) and, if you want Burp's tools proxied through the gateway, Burp Suite running with its MCP server extension and its URL saved from **Agent controls → Research tools → Set Burp MCP URL**. Neither is required to use Kraflr. Semgrep installs the same way as on any Linux box (`pip install semgrep`, `uv tool install semgrep`, …) — WSL adds nothing extra there. Burp is different: see below if it runs on Windows while Kraflr runs in WSL.
 
 ### Burp Suite on Windows, Kraflr in WSL

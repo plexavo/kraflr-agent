@@ -44,7 +44,6 @@ export function buildReport(store: ResearchStore, panelId: string, appendix: str
     if (note?.note) lines.push('', confirmed ? `**Agent-confirmed (${note.savedAt}), not independently checked.**` : `**Researcher's evidence (accepted ${note.savedAt}).**`, '', note.note)
     const extra = lead.reviews.filter((review) => review !== note && review.note)
     if (extra.length) lines.push('', '**Review history.**', '', ...extra.map((review) => `- ${review.savedAt}: ${oneLine(review.note).slice(0, 1200)}`))
-    if (lead.verificationResults.length) lines.push('', '**Docker verification.**', '', ...lead.verificationResults.slice(0, 3).map((record) => `- ${record.status}${record.detail ? ' · ' + oneLine(record.detail).slice(0, 400) : ''}`))
     if (lead.evidence?.length) lines.push('', '**Cited source.**', '', fence(lead.evidence.map((line, i) => `${lead.startLine + i}  ${line}`).join('\n')))
     lines.push('')
   })

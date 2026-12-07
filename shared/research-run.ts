@@ -28,7 +28,6 @@ export interface ResearchLead {
   endLine: number
   commit?: string
   evidence?: string[]
-  verification?: ProjectVerificationInput
   kind?: 'lead' | 'general'
   security?: SecurityHypothesis
 }
@@ -46,12 +45,7 @@ export interface ResearchTask {
 
 export interface ResearchRun {
   team?: { rounds: number; workerIds: string[]; automaticReviews: number; detail?: string }
-  purpose?: 'verification'|'collaboration'|'conversation'
-  labDirectory?: string
-  /** The failed test this preparation is repairing, so the lead reads "Analysing verification error" while the agent works. */
-  repairOf?: string
-  labPlan?: ProjectVerificationInput
-  verificationId?: string
+  purpose?: 'collaboration'|'conversation'
   reply?: string
   fullReply?: string
   reportWarning?: string
@@ -76,5 +70,4 @@ export interface ResearchRun {
   leadReviewVersion?: number
   repositorySuggestion?: RepositorySuggestion
 }
-import type { ProjectVerificationInput } from './verification.ts'
 

@@ -6,12 +6,6 @@ export const clean = (value: unknown) => String(value ?? '').replace(/[\x00-\x1f
 export const colors = { gold:'\x1b[38;2;236;201;110m', muted:'\x1b[38;2;139;143;152m', ink:'\x1b[38;2;224;226;231m', green:'\x1b[38;2;143;197;163m', red:'\x1b[38;2;240;118;118m', border:'\x1b[38;2;61;63;70m', accent:'\x1b[38;2;251;206;76m', chip:'\x1b[48;2;38;41;52m', bold:'\x1b[1m', reset:'\x1b[0m' }
 export type Tone = 'error' | 'progress' | 'pass' | 'info'
 export const toneColor: Record<Tone, string> = { error: colors.red, progress: colors.gold, pass: colors.green, info: colors.ink }
-/** How a lead's verification state reads at a glance: red when it needs attention, yellow while it moves, green when it passed. */
-export function stateTone(state: string | undefined): Tone {
-  if (['failed', 'interrupted', 'stale', 'expired'].includes(state ?? '')) return 'error'
-  if (['preparing', 'analysing', 'awaiting_approval', 'running'].includes(state ?? '')) return 'progress'
-  return state === 'verified' ? 'pass' : 'info'
-}
 // Match host padding to the canvas; restore its reported background or request the profile default.
 export const terminalBackground={query:'\x1b]11;?\x1b\\',enter:'\x1b]11;rgb:12/13/17\x1b\\',restore:(color?:string)=>color?`\x1b]11;${color}\x1b\\`:'\x1b]111\x1b\\'}
 export interface Rect { x:number;y:number;w:number;h:number }

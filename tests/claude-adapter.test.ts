@@ -90,7 +90,7 @@ test('only recognised Claude Code dialogs are reported as approvals or questions
 
 test('Claude Code is told to use bash syntax for the bridge, never PowerShell', () => {
   const windows = teamInstructions('C:\\scratch', 'C:\\node.exe', 'C:\\kraflr.mjs', true), claude = teamInstructions('C:\\scratch', 'C:\\node.exe', 'C:\\kraflr.mjs', false)
-  assert.match(windows, /PowerShell/); assert.doesNotMatch(claude, /PowerShell/); assert.match(claude, /verification docker/)
+  assert.match(windows, /PowerShell/); assert.doesNotMatch(claude, /PowerShell/); assert.doesNotMatch(claude, /verification/)
 })
 
 // --- the hook script, driven over a real local socket exactly as Claude Code drives it ---

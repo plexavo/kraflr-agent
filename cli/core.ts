@@ -15,9 +15,6 @@ import { maxFrame } from './ipc.ts'
 import{runSummary,recordSlice}from'./records.ts'
 import{createCollaboration}from'./collaboration.ts'
 import type{createResearchTeam}from'../server/research-team.ts'
-import{agentVerification,approvedDockerCommand}from'./agent-verification.ts'
-import{labGuard}from'../server/lab-guard.ts'
-import{verificationNotifications}from'./verification-notifications.ts'
 import{createDelivery}from'./delivery.ts'
 import{createHandoff}from'./handoff.ts'
 import{recordLead,confirmLead,killLead}from'./agent-lead.ts'
@@ -65,9 +62,8 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
   const replay=createReplay(store,traffic)
   const semgrep=createSemgrepScan(surface)
   const collaboration=createCollaboration(store,native.terminals,(id,text)=>native.redact(id,text),delivery)
-  const notifications=verificationNotifications(native.terminals,delivery)
-  const handoff=createHandoff(store,native.terminals,(id,text)=>native.redact(id,text),delivery,record=>notifications.grant(record))
-  const app = buildApp(store, 4317, { terminals: native.terminals,onResearchTeam:team=>{terminalTeam=team},onVerificationResult:record=>notifications.enqueue(record),onVerificationGrant:record=>notifications.grant(record) })
+  const handoff=createHandoff(store,native.terminals,(id,text)=>native.redact(id,text),delivery)
+  const app = buildApp(store, 4317, { terminals: native.terminals,onResearchTeam:team=>{terminalTeam=team} })
   try{await app.ready()}catch(error){await app.close().catch(()=>{});throw error}
   const clients = new Set<Socket>()
   const attached=new Map<string,Socket>(),sizes=new Map<string,{cols:number;rows:number}>()
@@ -126,7 +122,6 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
                   team: native.terminals.list().filter(item => item.panelId === agent.panelId && item.scopeVersion===agent.scopeVersion && item.state === 'running').map(item => ({ id:item.id,label:item.label,parent:item.parent,role:item.parent?'parent':'child',kind:item.kind,ready:item.promptReady!==false&&!item.modelSelectionRequired,reason:item.modelSelectionRequired?'Confirm model':item.readinessReason })) }
               }
               else if(request.method==='inbox')result=collaboration.inbox(agent)
-              else if(request.method==='verification')result=await agentVerification(store,(path,method,body)=>inject(method??'GET',path,body),agent,params.operation??'status',params.target,params.payload)
               else if (request.method === 'note') {
                 if(typeof params.text!=='string'||!params.text.trim()||params.text.length>1000)throw new StoreError(400,'Provide a short progress note.')
                 progress.set(agent.id,{text:native.redact(agent.id,params.text),at:new Date().toISOString()});result={updated:true}
@@ -147,12 +142,6 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
                 if(typeof params.tool!=='string'||!/^[A-Za-z0-9_]{2,80}$/.test(params.tool)||typeof params.summary!=='string')throw new StoreError(400,'Provide the tool and what it was given.')
                 traffic.append({panelId:agent.panelId,agentId:agent.id,agent:agent.label,kind:'command',text:native.redact(agent.id,params.tool+': '+params.summary).slice(0,700)})
                 result={context:reminders.tool(agent,store.readPanel(agent.panelId).type,params.tool,params.summary)}
-              } else if (request.method === 'guard') {
-                if(typeof params.command!=='string'||params.command.length>20_000)throw new StoreError(400,'Provide the shell command.')
-                const reason=await labGuard(store,agent,params.command,typeof params.cwd==='string'?params.cwd:'',record=>approvedDockerCommand(record).argv)
-                // The researcher sees what was stopped beside the agent's other commands.
-                if(reason)traffic.append({panelId:agent.panelId,agentId:agent.id,agent:agent.label,kind:'command',text:native.redact(agent.id,'Refused by Kraflr (lab not approved): '+params.command).slice(0,700)})
-                result={reason}
               } else if (request.method === 'lead') {
                 result=recordLead(store,agent,params,text=>native.redact(agent.id,text))
                 reminders.recorded(agent.id)
@@ -204,7 +193,7 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
                   reply:parsed.reply,summary:parsed.summary,fullReply:text,leads:parsed.leads,tasks:[],deadEnds:parsed.deadEnds,nextSteps:parsed.nextSteps }
                 store.startResearchRun(run); store.saveResearchRun({ ...run,status:'completed' }); result = { id:run.id,leads:parsed.leads.length }
                 reminders.recorded(agent.id)
-              } else throw new StoreError(403, 'Agents can only use their scoped context, collaboration, report and verification commands.')
+              } else throw new StoreError(403, 'Agents can only use their scoped context, collaboration, lead and report commands.')
             } else {
               if (!owner(request.token)) throw new StoreError(403, 'This runtime capability is unavailable.')
               if (request.method === 'ping') result = { pid:process.pid,version:1 }
@@ -248,6 +237,7 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
                 result={injected:true,skill:skill.id,agent:agent.label}
               }
               else if(request.method==='challenge'){if(typeof params.panel!=='string'||typeof params.leadId!=='string'||(params.who!==undefined&&!['child','parent'].includes(params.who)))throw new StoreError(400,'Choose a lead.');result=leadActions.challenge(params.panel,params.leadId,params.who==='parent'?'parent':'child',typeof params.agentId==='string'?params.agentId:undefined)}
+              else if(request.method==='verify'){if(typeof params.panel!=='string'||typeof params.leadId!=='string')throw new StoreError(400,'Choose a lead.');result=leadActions.verify(params.panel,params.leadId)}
               else if(request.method==='variants'){if(typeof params.panel!=='string'||typeof params.leadId!=='string'||!['child','parent'].includes(params.who))throw new StoreError(400,'Choose a Finding and who hunts.');result=leadActions.variants(params.panel,params.leadId,params.who,typeof params.agentId==='string'?params.agentId:undefined)}
               else if(request.method==='replay-cross-account'){
                 if(typeof params.panel!=='string'||typeof params.entryId!=='string'||typeof params.header!=='string'||typeof params.value!=='string')throw new StoreError(400,'Choose a request, a header to swap and the other account\'s value.')
