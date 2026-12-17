@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import { address, RpcClient } from './ipc.ts'
+import { parseFileFlags } from './agent-lead.ts'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const args=process.argv.slice(2)
@@ -62,7 +63,20 @@ if(command==='--core'){
     else if(sub==='lead'||sub==='confirm'||sub==='kill'){
       // --flag value pairs; an unquoted value may span several words. `confirm` and `kill` take the lead ID first.
       const id=sub!=='lead'&&!args[0]?.startsWith('--')?args.shift():undefined
-      const flags:Record<string,string>={};let key=''
+      const flags:Record<string,string>={}
+      // --file reads the whole payload as a JSON object of flag name to text, from this session's scratch folder. Punctuation in a title,
+      // explanation or proof (an apostrophe, a quote, a semicolon) can break a hand-quoted shell command before Kraflr ever sees it; writing
+      // the text to a file with a native file-write tool sidesteps shell quoting entirely. --file and inline --flag pairs can combine; an
+      // inline flag after --file overrides the same field from the file.
+      const fileAt=args.indexOf('--file')
+      if(fileAt>=0){
+        const path=args[fileAt+1]
+        if(!path)throw new Error(`kraflr agent ${sub} --file needs a path, e.g. ${sub}.json, written in this session’s scratch folder.`)
+        args.splice(fileAt,2)
+        const text=await scratchFile(['--file',path],`${sub} --file ${sub}.json`,16_000)
+        Object.assign(flags,parseFileFlags(sub,text))
+      }
+      let key=''
       for(const arg of args){if(/^--[a-z][a-z-]*$/.test(arg)){key=arg.slice(2);flags[key]='';continue}if(key)flags[key]=((flags[key]??'')+' '+arg).trim()}
       // --proof-file reads longer output from this session’s scratch folder.
       if(sub==='confirm'&&flags['proof-file']){flags.proof=[flags.proof,await scratchFile(['--file',flags['proof-file']],'confirm <lead-id> --proof-file output.txt --control "…"',16_000)].filter(Boolean).join('\n');delete flags['proof-file']}
@@ -88,7 +102,7 @@ if(command==='--core'){
       }
       else throw new Error('kraflr agent browser <tabs|fetch> [...]')
     }
-    else throw new Error('Agent commands: context, team, ask/send <id or name> <message>, inbox, note <message>, map [--file map.md | --text "..."] [--append], lead --title "..." --path "..." [--lines 10-20] --plain "plain-English, non-expert reader" --why "technical" --hypothesis "..." --attack "..." --impact "..." [--id <lead id>], confirm <lead-id> --proof "..." --control "..." --severity critical|high|medium|low [--proof-file output.txt], kill <lead-id> --tested "..." --reason "..." (or --title "..." --path "..." instead of the ID), record --file report.json, browser <tabs|fetch <url> [--method M] [--header "Name: value"] [--body "..." | --body-file file.txt] [--tab <tab-id>]>.')
+    else throw new Error('Agent commands: context, team, ask/send <id or name> <message>, inbox, note <message>, map [--file map.md | --text "..."] [--append], lead --title "..." --path "..." [--lines 10-20] --plain "plain-English, non-expert reader" --why "technical" --hypothesis "..." --attack "..." --impact "..." [--id <lead id>] [--file lead.json], confirm <lead-id> --proof "..." --control "..." --severity critical|high|medium|low [--proof-file output.txt] [--file confirm.json], kill <lead-id> --tested "..." --reason "..." (or --title "..." --path "..." instead of the ID) [--file kill.json], record --file report.json, browser <tabs|fetch <url> [--method M] [--header "Name: value"] [--body "..." | --body-file file.txt] [--tab <tab-id>]>. For lead/confirm/kill, --file <name>.json reads a flat JSON object of these same flag names to plain text from this session’s scratch folder — write it with your file-write tool when text has quotes, apostrophes or semicolons that could break a shell command.')
     console.log(JSON.stringify(result,null,2))
   }finally{rpc.close()}
 }else{

@@ -8,6 +8,24 @@ import { agentConfirmed, agentKilled, isOpenLead, severities, type Severity } fr
 const secureFields = [['--hypothesis', 'hypothesis'], ['--attack', 'attack'], ['--impact', 'impact']] as const
 
 /**
+ * `kraflr agent lead/confirm/kill --file name.json`: the same flags as a flat JSON object, read from a file the agent wrote with its own
+ * file-write tool. This exists so free text with a quote, apostrophe or semicolon never has to survive being hand-quoted into a shell
+ * command. Anything other than a flat object of strings is refused with a message that says exactly what is wrong.
+ */
+export function parseFileFlags(sub: string, text: string): Record<string, string> {
+  let data: unknown
+  try { data = JSON.parse(text) }
+  catch { throw new StoreError(400, `${sub}.json must be valid JSON: a flat object of flag names to plain text, e.g. {"title":"...","why":"..."}. Write it with your file-write tool, not a shell command.`) }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new StoreError(400, `${sub}.json must be a flat JSON object of flag names to plain text (no nested objects or arrays).`)
+  const flags: Record<string, string> = {}
+  for (const [field, value] of Object.entries(data as Record<string, unknown>)) {
+    if (typeof value !== 'string') throw new StoreError(400, `${sub}.json field "${field}" must be a plain text value.`)
+    flags[field] = value
+  }
+  return flags
+}
+
+/**
  * `kraflr agent lead`: one lead, saved the moment the agent has it. It needs no finished turn, no report block and no idle panel, so an agent
  * records what it finds while it keeps working. A recorded lead becomes a Finding through `kraflr agent confirm`, an approved test or the researcher.
  */
