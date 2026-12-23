@@ -70,6 +70,8 @@ export interface Panel {
   updatedAt: string
   scopeVersion: number
   repositoryMode: ScopeInput['repositoryMode'] | null
+  /** The default proof level for work in this panel: 0 passive, 1 harmless differential, 2 researcher-approved. */
+  proofLevel: number
 }
 
 export interface PanelDetail extends Panel {

@@ -5,6 +5,7 @@ import { openStore, StoreError } from '../server/db.ts'
 import { agentContext } from '../server/agent-context.ts'
 import { kickoffPrompt } from '../shared/kickoff-prompt.ts'
 import { parseWebTarget, parseWebTargets } from '../shared/web-scope.ts'
+import { proofCeilingFrom } from '../shared/journal.ts'
 import { emptyScope, researchLabels } from '../shared/research.ts'
 import type { ScopeInput } from '../shared/research.ts'
 
@@ -119,6 +120,73 @@ test('the prepared research prompt is built from the saved scope for each type, 
   assert.match(deepCode, /Delegate freely/); assert.match(deepCode, /Read exhaustively/); assert.match(deepCode, /No network tests/)
 
   assert.equal(new StoreError(400, 'x').status, 400)
+})
+
+test('the research objective states the method: read the state, profile first, then the loop, at the proof level the scope allows', () => {
+  const store = openStore(':memory:')
+  const site = store.saveScope(store.createPanel({ name: 'Shop', type: 'web' }).id, 0, web)
+  const code = store.saveScope(store.createPanel({ name: 'Code', type: 'source' }).id, 0, source)
+
+  for (const [label, prompt] of [['web', kickoffPrompt(site)], ['source', kickoffPrompt(code)]] as const) {
+    // Turn one points at the record, not at the conversation.
+    assert.match(prompt, /Run `kraflr agent state` before anything else/, label)
+    assert.match(prompt, /Your conversation is not that record/, label)
+    // The profile comes before the first test, and the prompt says what happens if it does not.
+    assert.match(prompt, /Understand the application before (?:testing|reading) it/, label)
+    assert.match(prompt, /`kraflr agent note application_profile`/, label)
+    assert.match(prompt, /--fact`, `--inference` or `--unknown`/, label)
+    assert.match(prompt, /refuses an experiment on something no profile describes/, label)
+    // Every record type the loop runs through is named with the command that writes it.
+    for (const step of ['note observation', 'note anomaly', 'note hypothesis', 'note experiment --hypothesis hyp-… --proof-level N']) {
+      assert.ok(prompt.includes(step), `${label} prompt does not name \`${step}\``)
+    }
+    assert.match(prompt, /at least two explanations before you pick one/, label)
+    assert.match(prompt, /alternatives, what you expect under each, and the smallest test that separates them/, label)
+    assert.match(prompt, /kraflr agent stage <STAGE> --reason/, label)
+    // Closure is two steps, and completeness claims need one behind them.
+    assert.match(prompt, /kraflr agent checkpoint --purpose closure --stop-reason/, label)
+    assert.match(prompt, /the lead stays open until I agree/, label)
+    assert.match(prompt, /record a proof gap \(`kraflr agent note proof_gap`\)/, label)
+    assert.match(prompt, /No area is "hardened", "exhausted" or "not exploitable" without a checkpoint behind it/, label)
+    // The coverage ledger is part of the loop, so the record can show what was reviewed, not only what was found.
+    assert.match(prompt, /kraflr agent coverage --surface/, label)
+  }
+
+  // The proof ceiling in the prompt is the one the experiment gate enforces, derived from the saved access mode.
+  assert.match(kickoffPrompt(site), /Proof level 1: the smallest harmless differential, on accounts and projects you control\./)
+  assert.match(kickoffPrompt(site), /Kraflr refuses an experiment recorded above this level/)
+  assert.match(kickoffPrompt(site), /that request is the right move, not a failure/)
+  // State-changing access allows level 2, but the panel still has to be raised to it: the default stays at 1.
+  const open = store.saveScope(store.createPanel({ name: 'Lab', type: 'web' }).id, 0, { ...web, accessMode: 'read_write' })
+  assert.match(kickoffPrompt(open), /Proof level 1:/, 'read_write alone does not raise the ceiling')
+  store.setProofLevel(open.id, 2)
+  assert.match(kickoffPrompt(store.readPanel(open.id)), /Proof level 2: stronger tests, each one agreed with me before you run it\./)
+  // A read-only scope caps the ceiling however the panel is set; the panel setting only ever tightens it.
+  store.setProofLevel(site.id, 2)
+  assert.match(kickoffPrompt(store.readPanel(site.id)), /Proof level 1:/, 'the saved access mode is the authority')
+  store.setProofLevel(open.id, 0)
+  assert.match(kickoffPrompt(store.readPanel(open.id)), /Proof level 0: passive reading only/, 'the panel setting tightens it')
+
+  // Depth narrows the ground covered, never the method: a quick pass still profiles what it chose to cover.
+  const quick = kickoffPrompt(site, 'quick')
+  assert.match(quick, /Narrow what you cover, not how you work: a short profile of the surface you chose still comes before the first test\./)
+  for (const depth of ['quick', 'standard', 'deep'] as const) {
+    assert.match(kickoffPrompt(site, depth), /Run `kraflr agent state` before anything else/, depth)
+    assert.match(kickoffPrompt(site, depth), /note application_profile/, depth)
+  }
+
+  // The old bug-hunting framing is gone: the objective no longer opens on finding bugs with no method behind it.
+  assert.doesNotMatch(kickoffPrompt(site), /hunt bugs|find bugs|go straight for the highest-value spots/i)
+})
+
+test('the proof ceiling is derived in one place, so the gate and the prompt cannot disagree', () => {
+  assert.equal(proofCeilingFrom('read_only', 1), 1)
+  assert.equal(proofCeilingFrom('read_write', 2), 2)
+  assert.equal(proofCeilingFrom('unspecified', 2), 1, 'an unspecified access mode is not permission for a state-changing test')
+  assert.equal(proofCeilingFrom('read_write', 0), 0, 'the panel setting only tightens')
+  assert.equal(proofCeilingFrom('read_only', 2), 1, 'the saved scope wins over the panel setting')
+  assert.equal(proofCeilingFrom(undefined, 2), 0, 'with no saved scope nothing may be touched')
+  assert.equal(proofCeilingFrom('read_write', undefined), 1, 'the default panel level is 1, so a read_write scope still starts at 1')
 })
 
 test('on any panel the researcher can accept a lead as a Finding with their own evidence note, without a Docker verification', () => {

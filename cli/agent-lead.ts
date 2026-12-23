@@ -3,7 +3,9 @@ import { StoreError, type ResearchStore } from '../server/db.ts'
 import type { AgentTerminalInfo } from '../shared/agent-terminal.ts'
 import { report } from '../server/research-team.ts'
 import { recordId } from './agent-records.ts'
-import { agentConfirmed, agentKilled, isOpenLead, severities, type Severity } from '../shared/evidence.ts'
+import { agentClosureRequested, agentConfirmed, agentKilled, closureRejected, closureRequest, isOpenLead, severities, type Severity } from '../shared/evidence.ts'
+import { duplicateAt, stopReasons, textOverlap } from '../shared/journal.ts'
+import { latestCheckpoint } from './journal-commands.ts'
 
 const secureFields = [['--hypothesis', 'hypothesis'], ['--attack', 'attack'], ['--impact', 'impact']] as const
 
@@ -44,6 +46,12 @@ export function recordLead(store: ResearchStore, agent: AgentTerminalInfo, param
   const startLine = lines ? Number(lines[1]) : 1, endLine = lines ? Number(lines[2] ?? lines[1]) : 1
   const parsed = report('```kraflr-result\n' + JSON.stringify({ summary: title, leads: [{ kind: 'lead', title, explanation: why, plainExplanation: plain, path, startLine, endLine, ...(id ? { id } : {}), security }] }) + '\n```')
   if (parsed.leads.length !== 1 || parsed.leads[0]!.kind !== 'lead') throw new StoreError(400, 'The lead was not valid. Keep --lines within 120 lines and --path a short file path or endpoint.')
+  // Checked before it is written, and only ever reported: Kraflr's own dedup already merges genuine repeats of the same
+  // location, so this is about the same suspicion written twice in different words, which only a reader can judge.
+  const alike = id ? undefined : store.openLeadsForBrief(agent.panelId)
+    .map((item) => store.readEvidence(agent.panelId, item.id))
+    .find((item) => item.scopeVersion === agent.scopeVersion && item.id !== id
+      && textOverlap(`${title} ${plain} ${why}`, `${item.title} ${item.plainExplanation ?? ''} ${item.explanation}`) >= duplicateAt)
   const now = new Date().toISOString(), run = recordId(agent.id + ':lead:' + randomUUID())
   store.saveAgentRecord({ id: run, panelId: agent.panelId, parentId: agent.id, parentName: agent.label, scopeVersion: agent.scopeVersion!,
     purpose: 'conversation', objective: 'Lead recorded by ' + agent.label, status: 'completed', phase: 'Lead recorded', startedAt: now, endedAt: now,
@@ -52,7 +60,9 @@ export function recordLead(store: ResearchStore, agent: AgentTerminalInfo, param
   let saved = ''
   try { saved = store.readEvidence(agent.panelId, id || run + ':0').id } catch { /* The lead is saved; its ID is in `kraflr agent context`. */ }
   const target = saved ? ' ' + saved : ' <lead-id>'
-  return { recorded: true, title, ...(saved ? { id: saved } : {}), hint: 'Keep working. Once you have proven this beyond doubt, run kraflr agent confirm' + target + ' --proof "..." --control "...". If your test rules it out, run kraflr agent kill' + target + ' --tested "..." --reason "...". Otherwise leave it as a lead.' }
+  return { recorded: true, title, ...(saved ? { id: saved } : {}),
+    ...(alike && alike.id !== saved ? { similarTo: alike.id, note: `An open lead already reads very like this one: ${alike.id} — "${alike.title}" (${alike.path}), recorded by ${alike.agent}. Yours has been saved. If they are the same suspicion, say so to the researcher, or update that lead instead with --id ${alike.id}.` } : {}),
+    hint: 'Keep working. Once you have proven this beyond doubt, run kraflr agent confirm' + target + ' --proof "..." --control "...". If your test rules it out, run kraflr agent kill' + target + ' --tested "..." --reason "...". Otherwise leave it as a lead.' }
 }
 
 /**
@@ -84,9 +94,42 @@ export function killLead(store: ResearchStore, agent: AgentTerminalInfo, params:
   if (lead.scopeVersion !== agent.scopeVersion) throw new StoreError(409, 'This lead was recorded under an earlier scope. Only the researcher can close it.')
   if (lead.reviews.some((review) => review.tag === 'finding' || review.status === 'closed')) throw new StoreError(409, 'The researcher already changed this lead’s status. Only the researcher can close it now.')
   if (lead.reviews.some((review) => /^(?:Challenge|Verify) by .{1,80}?: (?:holds|confirmed)\./.test(review.note))) throw new StoreError(409, 'A second check upheld this lead. Report your evidence to the researcher, who decides.')
-  const note = `${agentKilled}${agent.label} (reported by the agent; Kraflr did not check it independently).\nTested: ${tested}\nReason: ${reason}`
-  store.saveLeadReview(agent.panelId, lead.id, { expectedVersion: lead.reviews[0]?.version ?? 0, status: 'closed', tag: 'killed_lead', note, nextAction: '' })
-  return { killed: true, id: lead.id, title: lead.title, hint: 'Saved in Killed leads with your reason. The researcher can reopen it.' }
+  // A dead end the agent is recording for the first time is a record of work done, not a thread being dropped: it goes
+  // straight into Killed leads, as it always has. Making that need a checkpoint would only discourage recording dead ends.
+  if (!given) {
+    const note = `${agentKilled}${agent.label} (reported by the agent; Kraflr did not check it independently).\nTested: ${tested}\nReason: ${reason}`
+    store.saveLeadReview(agent.panelId, lead.id, { expectedVersion: lead.reviews[0]?.version ?? 0, status: 'closed', tag: 'killed_lead', note, nextAction: '' })
+    return { killed: true, id: lead.id, title: lead.title, hint: 'Saved in Killed leads with your reason. The researcher can reopen it.' }
+  }
+  const pending = closureRequest(lead, lead.reviews)
+  if (pending) {
+    return { requested: true, id: lead.id, title: lead.title, awaitingResearcher: true,
+      hint: 'You have already asked to close this lead and the researcher has not decided yet. Leave it with them and carry on with something else.' }
+  }
+  // Closing a lead somebody is tracking is a pivot: it needs the written account first, and then the researcher. The lead
+  // stays open in the meantime, with everything the agent tried attached to it, so no thread is dropped unseen.
+  const checkpoint = latestCheckpoint(store, agent.panelId, 'closure', lead.id)
+  // A researcher who said no has to be answered with new work, not with the same case put again.
+  const refused = lead.reviews.find((review) => review.note.startsWith(closureRejected))
+  if (refused && (!checkpoint || checkpoint.createdAt <= refused.savedAt)) {
+    throw new StoreError(409, `The researcher already declined to close this lead${refused.nextAction ? `: ${refused.nextAction}` : '.'}\nDo that work, record a new closure checkpoint for ${lead.id} describing it, and then ask again.`)
+  }
+  if (!checkpoint) {
+    throw new StoreError(409, [
+      `Closing a lead needs a checkpoint behind it. Record one for this lead first:`,
+      `  kraflr agent checkpoint --purpose closure --lead ${lead.id} \\`,
+      `    --investigated "what you looked at" --verified "what you established" \\`,
+      `    --rejected "which hypotheses you ruled out" --unknown "what you still do not know" \\`,
+      `    --reason "why this lead should be closed" --stop-reason hypothesis_exhausted`,
+      `Stop reasons: ${stopReasons.join(', ')}. "Low expected value, with evidence" and "time limit" are real answers — this gate asks for a written reason, not for endless work.`,
+      `Then run your kill command again; it records the request and the researcher makes the final call.`,
+    ].join('\n'))
+  }
+  const note = `${agentClosureRequested}${agent.label} (reported by the agent; Kraflr did not check it independently).\nTested: ${tested}\nReason: ${reason}\nCheckpoint: ${checkpoint.id} — still unknown: ${checkpoint.payload.unknown}`
+  store.saveLeadReview(agent.panelId, lead.id, { expectedVersion: lead.reviews[0]?.version ?? 0, status: 'open', tag: 'lead', note,
+    nextAction: 'The researcher decides: approve the closure or reject it and keep the lead open.' })
+  return { requested: true, id: lead.id, title: lead.title, awaitingResearcher: true, checkpoint: checkpoint.id,
+    hint: 'Recorded as a closure request with your checkpoint. The lead stays open until the researcher approves it, so do not treat it as closed. Carry on with something else.' }
 }
 
 /**
@@ -113,4 +156,39 @@ export function confirmLead(store: ResearchStore, agent: AgentTerminalInfo, para
   const note = `${agentConfirmed}${agent.label} (reported by the agent; Kraflr did not check it independently).\nProof: ${proof}\nControl: ${control}`
   store.saveLeadReview(agent.panelId, lead.id, { expectedVersion: lead.reviews[0]?.version ?? 0, status: 'open', tag: 'finding', severity: severity as Severity, note, nextAction: lead.reviews[0]?.nextAction ?? '' })
   return { confirmed: true, id: lead.id, title: lead.title, severity, hint: 'Saved in Findings with its severity, labelled as your confirmation. Tell the researcher in plain English what you proved.' }
+}
+
+/**
+ * Flags a record may be given more than once, each adding a line rather than replacing what came before, so
+ * `--fact a --fact b` records two statements. Every other flag keeps the behaviour it has always had: the last one wins.
+ */
+const repeatable = new Set(['fact', 'inference', 'unknown', 'explanation', 'explanations', 'alternatives', 'observations', 'assumptions'])
+
+/**
+ * `--flag value value` pairs as an agent actually types them: an unquoted value may run to several words, and a value may
+ * carry any punctuation except a leading `--`. This is the only thing standing between what an agent wrote and what Kraflr
+ * saves, so it is deliberately dull and has no escaping rules of its own — `--file` exists for text that fights a shell.
+ */
+export function parseFlags(input: string[]): Record<string, string> {
+  const flags: Record<string, string> = {}
+  let key = ''
+  for (const arg of input) {
+    if (/^--[a-z][a-z-]*$/.test(arg)) {
+      key = arg.slice(2)
+      if (repeatable.has(key) && flags[key]) flags[key] += '\n'
+      else flags[key] = ''
+      continue
+    }
+    if (!key) continue
+    const current = flags[key] ?? ''
+    flags[key] = current.endsWith('\n') || !current ? current + arg : current + ' ' + arg
+  }
+  return Object.fromEntries(Object.entries(flags)
+    .map(([name, value]) => [name, value.split('\n').map((line) => line.trim()).join('\n').trim()]))
+}
+
+/** One flag's value, for a command that takes a single option rather than a record's worth of them. */
+export function flagValue(input: string[], name: string) {
+  const at = input.indexOf(name)
+  return at >= 0 ? input.slice(at + 1).filter((part) => !part.startsWith('--')).join(' ') : undefined
 }

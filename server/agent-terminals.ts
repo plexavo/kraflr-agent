@@ -21,6 +21,7 @@ import type { ManagedTerminal } from './windows-terminal.ts'
 import { secretRedactor } from './secrets.ts'
 import type{NativeTurn}from'../shared/terminal-team.ts'
 import { prepareAgentPolicy } from './agent-policy.ts'
+import { installMethodology, methodology, repoRoot } from './methodology.ts'
 import type { GatewayServerConfig } from './mcp-gateway-config.ts'
 
 const bufferLimit = 384 * 1024
@@ -263,7 +264,10 @@ export function createAgentTerminals(scratchRoot: string, store: ResearchStore, 
     mkdirSync(cwd, { recursive: true, mode: 0o700 })
     if(lstatSync(cwd).isSymbolicLink())throw new StoreError(409,'The session folder is linked elsewhere. Start a fresh session.')
     const instructions = join(cwd, 'AGENTS.md')
-    if (!existsSync(instructions)) writeFileSync(instructions, context.text + (extraInstructions ?? ''), { flag: 'wx', mode: 0o600 })
+    // The research method goes to every agent kind, not only the native panes, so which CLI picks up a lead cannot change
+    // what method it is held to. The line points at the pack installed in this session's own folder.
+    const packLine = await installMethodology(repoRoot, cwd)
+    if (!existsSync(instructions)) writeFileSync(instructions, (packLine ? packLine + '\n\n' : '') + context.text + (extraInstructions ?? ''), { flag: 'wx', mode: 0o600 })
     else if(extraInstructions){
       if(lstatSync(instructions).isSymbolicLink())throw new StoreError(409,'The session instruction file is linked elsewhere. Start a fresh session.')
       if(statSync(instructions).size>128_000)throw new StoreError(409,'This session’s instruction file is too large. Start a fresh session.')
@@ -306,6 +310,9 @@ export function createAgentTerminals(scratchRoot: string, store: ResearchStore, 
         id, panelId: panel.id, kind, mode, label: title, startedAt, scopeVersion: context.revision, nativeId: chat?.id ?? null,role,
       })
       else if (!saved.nativeId && chat) store.saveAgentNativeId(panel.id, id, chat.id)
+      // Which method this session was given, recorded the same way the native panes record it.
+      const pack = await methodology(repoRoot)
+      if (pack) store.recordSessionPack(panel.id, id, String(pack.version), pack.hash)
       if (!worker) terminal = runtime.spawn(executable, args, { cwd, cols, rows, env, name: 'xterm-256color' })
     } catch (error) {
       await (worker ?? chat)?.close()

@@ -1,13 +1,15 @@
 import { spawn } from 'node:child_process'
-import { mkdir, open, realpath } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { openSync, closeSync, existsSync } from 'node:fs'
-import { join, resolve, relative, isAbsolute } from 'node:path'
+import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import { address, RpcClient } from './ipc.ts'
-import { parseFileFlags } from './agent-lead.ts'
+import { flagValue, parseFileFlags, parseFlags } from './agent-lead.ts'
+import { scratchFile } from './scratch-file.ts'
+import { journalTypes, type JournalType } from '../shared/journal.ts'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const args=process.argv.slice(2)
@@ -15,18 +17,6 @@ const at=args.indexOf('--data-dir')
 if(at>=0&&!args[at+1]?.trim())throw new Error('Provide a data folder after --data-dir.')
 const dataDir=resolve(at>=0?args.splice(at,2)[1]??'':process.env.KRAFLR_DATA_DIR??(existsSync(join(root,'data','kraflr.sqlite'))?join(root,'data'):join(process.platform==='win32'?process.env.LOCALAPPDATA??homedir():process.env.XDG_STATE_HOME??join(homedir(),'.local','state'),'Kraflr','data')))
 const command=args.shift()??'tui'
-/** Read a bounded file that must live inside this session's scratch folder, so an agent cannot aim a command at arbitrary files. */
-async function scratchFile(rest:string[],usage:string,limit:number){
-  if(rest[0]!=='--file'||!rest[1])throw new Error(`Use kraflr agent ${usage} from this session’s scratch folder.`)
-  const scratch=process.env.KRAFLR_AGENT_SCRATCH
-  // Without this, a shell whose cwd has moved elsewhere (for example into a pinned source checkout) would compare the
-  // file against itself and always pass, silently defeating the point of the check.
-  if(!scratch)throw new Error('KRAFLR_AGENT_SCRATCH is not set in this shell; Kraflr sets it for every agent session.')
-  const path=await realpath(resolve(rest[1])),cwd=await realpath(scratch),offset=relative(cwd,path)
-  if(isAbsolute(offset)||offset==='..'||offset.startsWith('..'+(process.platform==='win32'?'\\':'/')))throw new Error('Keep the file inside the current session scratch folder.')
-  const file=await open(path,'r')
-  try{const buffer=Buffer.alloc(limit+1);const {bytesRead}=await file.read(buffer,0,buffer.length,0);if(bytesRead>limit)throw new Error('The file is too large.');return buffer.toString('utf8',0,bytesRead)}finally{await file.close()}
-}
 /** The native terminal module is the one dependency that can be missing after an install (it is built on Linux). Say so plainly instead of crashing the runtime with a stack trace in its log. */
 function nativeTerminalProblem(){
   try{createRequire(import.meta.url)('node-pty');return undefined}
@@ -35,9 +25,14 @@ function nativeTerminalProblem(){
 if(command==='--core'){
   const{runCore}=await import('./core.ts');await runCore(dataDir)
 }else if(command==='--help'||command==='help'||command==='-h'){
-  console.log('Kraflr — terminal-first security research\n\n  kraflr                  Open the terminal workspace\n  kraflr attach ID         Open an existing agent in this terminal\n  kraflr status           Runtime and active agents (JSON)\n  kraflr panels           List research panels (--json for the full records)\n  kraflr delete NAME      Delete one research panel by name or ID\n  kraflr delete all panels  Delete every research panel\n  kraflr doctor           Check runtime, agents and platform\n  kraflr stop             Stop this workspace runtime and agents\n  kraflr install          Install per-user command shims\n  kraflr upgrade          Install the latest release (Linux and WSL2)\n  kraflr uninstall        Remove Kraflr, keeping data (--purge deletes it too)\n  kraflr --version        Print the installed version\n  kraflr --data-dir PATH  Choose a separate data directory\n\nInside the workspace: click controls, or use Tab and Enter.\nAgents run in independent panes inside Kraflr. Click a pane to type; click navigation to return to controls.\nNative panes run your installed OpenCode, Cline and Claude Code with their own sign-ins.\nNo browser is required. Four live agents maximum.\n')
+  console.log('Kraflr — terminal-first security research\n\n  kraflr                  Open the terminal workspace\n  kraflr attach ID         Open an existing agent in this terminal\n  kraflr status           Runtime and active agents (JSON)\n  kraflr panels           List research panels (--json for the full records)\n  kraflr delete NAME      Delete one research panel by name or ID\n  kraflr delete all panels  Delete every research panel\n  kraflr backup [LABEL]   Copy this workspace (database, maps, traffic) into backups/\n  kraflr doctor           Check runtime, agents and platform\n  kraflr stop             Stop this workspace runtime and agents\n  kraflr install          Install per-user command shims\n  kraflr upgrade          Install the latest release (Linux and WSL2)\n  kraflr uninstall        Remove Kraflr, keeping data (--purge deletes it too)\n  kraflr --version        Print the installed version\n  kraflr --data-dir PATH  Choose a separate data directory\n\nInside the workspace: click controls, or use Tab and Enter.\nAgents run in independent panes inside Kraflr. Click a pane to type; click navigation to return to controls.\nNative panes run your installed OpenCode, Cline and Claude Code with their own sign-ins.\nFour live agents maximum.\n')
 }else if(command==='--version'||command==='-v'||command==='version'){
   const{packageVersion}=await import('./maintenance.ts');console.log(await packageVersion(root))
+}else if(command==='backup'){
+  // Safe while the runtime is live: VACUUM INTO reads through the write-ahead log and writes a separate file.
+  const{backupWorkspace,describeBackup,restoreInstructions}=await import('./backup.ts')
+  const result=backupWorkspace(dataDir,args[0]?.replace(/[^a-z0-9-]/gi,'').slice(0,40)||'manual')
+  console.log(describeBackup(result));console.log(restoreInstructions(dataDir,result))
 }else if(command==='delete'||command==='upgrade'||command==='uninstall'){
   const{runMaintenance}=await import('./maintenance.ts');await runMaintenance(command,args,{root,dataDir})
 }else if(command==='install'){
@@ -46,13 +41,48 @@ if(command==='--core'){
   const socket=process.env.KRAFLR_SOCKET,token=process.env.KRAFLR_AGENT_TOKEN,agent=process.env.KRAFLR_AGENT_ID
   if(!socket||!token||!agent)throw new Error('Agent commands are available only inside an agent launched by Kraflr.')
   const rpc=new RpcClient({socket,token,agent})
+  /**
+   * The flags for one command, from `--file name.json` in this session's scratch folder, from inline `--flag value` pairs, or
+   * both. An inline flag after `--file` overrides the same field from the file.
+   */
+  async function collectFlags(sub:string,input:string[]):Promise<Record<string,string>>{
+    const flags:Record<string,string>={}
+    const fileAt=input.indexOf('--file')
+    if(fileAt>=0){
+      const path=input[fileAt+1]
+      if(!path)throw new Error(`kraflr agent ${sub} --file needs a path, e.g. ${sub}.json, written in this session’s scratch folder.`)
+      input.splice(fileAt,2)
+      Object.assign(flags,parseFileFlags(sub,await scratchFile(['--file',path],`${sub} --file ${sub}.json`,16_000)))
+    }
+    return Object.assign(flags,parseFlags(input))
+  }
   try{
     const sub=args.shift()??'context'
     let result:unknown
     if(sub==='context'||sub==='team')result=await rpc.call('context')
     else if(sub==='inbox')result=await rpc.call('inbox')
     else if(sub==='ask'||sub==='send'){const to=args.shift();result=await rpc.call(sub,{to,text:args.join(' ')},0x7fffffff)}
-    else if(sub==='note')result=await rpc.call('note',{text:args.join(' ')})
+    // Where this investigation stands, compiled from the records rather than from the conversation. `--full` prints the markdown pack.
+    else if(sub==='state')result=await rpc.call('state',{full:args.includes('--full'),task:flagValue(args,'--task')})
+    else if(sub==='resume')result=await rpc.call('resume',{task:flagValue(args,'--task')})
+    else if(sub==='stage'){
+      const stage=args[0]&&!args[0].startsWith('--')?args.shift():undefined
+      result=await rpc.call('stage',{stage,...parseFlags(args)})
+    }
+    else if(sub==='checkpoint')result=await rpc.call('checkpoint',await collectFlags('checkpoint',args))
+    else if(sub==='refusal')result=await rpc.call('refusal',parseFlags(args))
+    /**
+     * `note` carries two things. With a known record type first (`note anomaly --what "…"`) it writes that typed record into
+     * the research journal; with anything else it is the plain progress note it has always been, so every instruction and
+     * habit from before typed records existed still does what it says.
+     */
+    else if(sub==='note'){
+      const type=args[0]&&journalTypes.includes(args[0] as JournalType)?args.shift() as JournalType:undefined
+      if(type)result=await rpc.call('journal',{type,...await collectFlags(type,args)})
+      else if(!args.length)throw new Error('kraflr agent note "plain progress text", or kraflr agent note <'+journalTypes.join('|')+'> --flags. Run `kraflr agent note help` for the fields each record type needs.')
+      else if(args[0]==='help'||args[0]==='--help')result={types:journalTypes}
+      else result=await rpc.call('note',{text:args.join(' ')})
+    }
     else if(sub==='map'){
       // `map` reads the saved attack-surface map. `map --file map.md` (from the session folder) or `map --text "..."` saves one; add --append to extend it.
       const append=args.includes('--append'),rest=args.filter(arg=>arg!=='--append')
@@ -63,46 +93,18 @@ if(command==='--core'){
     else if(sub==='lead'||sub==='confirm'||sub==='kill'){
       // --flag value pairs; an unquoted value may span several words. `confirm` and `kill` take the lead ID first.
       const id=sub!=='lead'&&!args[0]?.startsWith('--')?args.shift():undefined
-      const flags:Record<string,string>={}
-      // --file reads the whole payload as a JSON object of flag name to text, from this session's scratch folder. Punctuation in a title,
-      // explanation or proof (an apostrophe, a quote, a semicolon) can break a hand-quoted shell command before Kraflr ever sees it; writing
-      // the text to a file with a native file-write tool sidesteps shell quoting entirely. --file and inline --flag pairs can combine; an
-      // inline flag after --file overrides the same field from the file.
-      const fileAt=args.indexOf('--file')
-      if(fileAt>=0){
-        const path=args[fileAt+1]
-        if(!path)throw new Error(`kraflr agent ${sub} --file needs a path, e.g. ${sub}.json, written in this session’s scratch folder.`)
-        args.splice(fileAt,2)
-        const text=await scratchFile(['--file',path],`${sub} --file ${sub}.json`,16_000)
-        Object.assign(flags,parseFileFlags(sub,text))
-      }
-      let key=''
-      for(const arg of args){if(/^--[a-z][a-z-]*$/.test(arg)){key=arg.slice(2);flags[key]='';continue}if(key)flags[key]=((flags[key]??'')+' '+arg).trim()}
+      const flags=await collectFlags(sub,args)
       // --proof-file reads longer output from this session’s scratch folder.
       if(sub==='confirm'&&flags['proof-file']){flags.proof=[flags.proof,await scratchFile(['--file',flags['proof-file']],'confirm <lead-id> --proof-file output.txt --control "…"',16_000)].filter(Boolean).join('\n');delete flags['proof-file']}
       result=await rpc.call(sub,id?{...flags,id}:flags)
     }
-    else if(sub==='record')result=await rpc.call('record',{text:await scratchFile(args,'record --file report.json',128_000)})
-    else if(sub==='browser'){
-      // `browser tabs` lists the researcher's open authorized tabs; `browser fetch <url>` runs a fetch() inside a tab,
-      // reusing its signed-in cookies. Flags: --method, --header, --body, --body-file, --tab.
-      const operation=args.shift()??'tabs'
-      if(operation==='tabs')result=await rpc.call('browser',{operation:'tabs'})
-      else if(operation==='fetch'){
-        const url=args.shift();if(!url)throw new Error('kraflr agent browser fetch <url> [--method M] [--header "Name: value"] [--body "..." | --body-file file.txt] [--tab <tab-id>]')
-        const headers:Record<string,string>={};let method='GET',body:string|undefined,tab:string|undefined
-        for(let i=0;i<args.length;i++){const arg=args[i]!
-          if(arg==='--method'){method=args[++i]??'GET';continue}
-          if(arg==='--tab'){tab=args[++i];continue}
-          if(arg==='--body'){body=args[++i]??'';continue}
-          if(arg==='--body-file'){body=await scratchFile(['--file',args[++i]??''],'browser fetch <url> --body-file file.txt',16_000);continue}
-          if(arg==='--header'){const value=args[++i]??'',m=/^([^:]+):(.*)$/.exec(value);if(m)headers[m[1]!.trim()]=m[2]!.trim();continue}
-        }
-        result=await rpc.call('browser',{operation:'fetch',url,method,headers,body,tab})
-      }
-      else throw new Error('kraflr agent browser <tabs|fetch> [...]')
+    else if(sub==='coverage'){
+      // The coverage ledger. With --surface it records (or moves) a row; with no write flags it reads the ledger for this scope.
+      const flags=parseFlags(args)
+      result=flags.surface!==undefined?await rpc.call('coverage',flags):await rpc.call('coverage',{list:true,outcome:flags.outcome})
     }
-    else throw new Error('Agent commands: context, team, ask/send <id or name> <message>, inbox, note <message>, map [--file map.md | --text "..."] [--append], lead --title "..." --path "..." [--lines 10-20] --plain "plain-English, non-expert reader" --why "technical" --hypothesis "..." --attack "..." --impact "..." [--id <lead id>] [--file lead.json], confirm <lead-id> --proof "..." --control "..." --severity critical|high|medium|low [--proof-file output.txt] [--file confirm.json], kill <lead-id> --tested "..." --reason "..." (or --title "..." --path "..." instead of the ID) [--file kill.json], record --file report.json, browser <tabs|fetch <url> [--method M] [--header "Name: value"] [--body "..." | --body-file file.txt] [--tab <tab-id>]>. For lead/confirm/kill, --file <name>.json reads a flat JSON object of these same flag names to plain text from this session’s scratch folder — write it with your file-write tool when text has quotes, apostrophes or semicolons that could break a shell command.')
+    else if(sub==='record')result=await rpc.call('record',{text:await scratchFile(args,'record --file report.json',128_000)})
+    else throw new Error('Agent commands: state [--full], resume, context, team, note <'+journalTypes.join('|')+'> --flags (or note <message> for a plain progress note), stage <SCOPE|APP_INTEL|OBSERVE|HYPOTHESIS|INVESTIGATE|VALIDATE|REPORT|PAUSED|BLOCKED> --reason "...", checkpoint --purpose pivot|closure|pause|stage --investigated "..." --verified "..." --rejected "..." --unknown "..." --reason "..." --stop-reason scope_restriction|safety|hypothesis_exhausted|low_value|time_limit|owner_decision, refusal --outcome hard_refusal|mid_run_cancel|degraded_answer|warning_only --task "...", ask/send <id or name> <message>, inbox, map [--file map.md | --text "..."] [--append], lead --title "..." --path "..." [--lines 10-20] --plain "plain-English, non-expert reader" --why "technical" --hypothesis "..." --attack "..." --impact "..." [--id <lead id>] [--file lead.json], confirm <lead-id> --proof "..." --control "..." --severity critical|high|medium|low [--proof-file output.txt] [--file confirm.json], kill <lead-id> --tested "..." --reason "..." (or --title "..." --path "..." instead of the ID) [--file kill.json], coverage --surface "..." --risk "..." --outcome confirmed|ruled_out|proof_gap|needs_follow_up|not_applicable [--evidence "..."] (or coverage [--outcome ...] to read the ledger), record --file report.json. For lead/confirm/kill, --file <name>.json reads a flat JSON object of these same flag names to plain text from this session’s scratch folder — write it with your file-write tool when text has quotes, apostrophes or semicolons that could break a shell command.')
     console.log(JSON.stringify(result,null,2))
   }finally{rpc.close()}
 }else{

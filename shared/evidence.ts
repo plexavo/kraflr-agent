@@ -49,6 +49,20 @@ export interface LeadReview {
 export const agentConfirmed = 'Confirmed by '
 /** The same for a lead an agent ruled out itself. */
 export const agentKilled = 'Killed by '
+/**
+ * A lead an agent has asked to close, with a checkpoint behind it. The lead stays open until the researcher decides, so
+ * nothing is ever quietly abandoned: the agent's account of what it tried is attached to the lead where they will read it.
+ */
+export const agentClosureRequested = 'Closure requested by '
+/** The researcher's refusal of such a request, which returns the lead to ordinary open work. */
+export const closureRejected = 'Closure rejected by the researcher'
+
+/** The pending closure request on a lead, if its latest decision is one and nobody has acted on it yet. */
+export function closureRequest(item: Pick<EvidenceSummary, 'status' | 'tag'>, reviews: LeadReview[]) {
+  const latest = reviews[0]
+  if (!latest || !isOpenLead(item)) return undefined
+  return latest.note.startsWith(agentClosureRequested) ? latest : undefined
+}
 
 /** The agent's confirmation that made this lead a Finding, if that is how it got there (not the researcher, not an approved test). Reviews are newest first. */
 export function confirmationNote(reviews: LeadReview[]) {

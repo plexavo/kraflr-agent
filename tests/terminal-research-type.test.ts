@@ -52,7 +52,7 @@ test('terminal: choosing web application testing asks for targets and rules of e
   const enter = async () => { terminal.write('\r'); await delay(120) }
   const calls = async () => (await readFile(log, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
   try {
-    await click('New panel')
+    await click('New research panel')
     await until('Type of security research'); await until('Open-source code review'); await until('Official repository URL or local Git clone')
     // Choosing web application testing swaps the repository questions for targets and rules of engagement.
     terminal.write('\x1b[C'); await delay(200)
@@ -80,7 +80,8 @@ test('terminal: choosing web application testing asks for targets and rules of e
     assert.doesNotMatch(current(), /Review repository|Prepared source/)
 
     // Starting the first Parent offers the prepared prompt; no repository is prepared for a web test.
-    terminal.write(`\x1b[<0;3;${current().split('\n').findIndex((line) => line.slice(0, 23).includes('Agents')) + 1}M\x1b[<0;3;${current().split('\n').findIndex((line) => line.slice(0, 23).includes('Agents')) + 1}m`); await delay(200)
+    // Clicking the active tab toggles it off, which returns the centre to the agent panes.
+    terminal.write(`\x1b[<0;3;${side() + 1}M\x1b[<0;3;${side() + 1}m`); await delay(200)
     await click('New session'); await until('Start a native agent')
     await enter(); await enter(); await enter(); await enter()
     // No pop-up covers the new pane; the prepared prompt waits behind the Kickoff prompt button.

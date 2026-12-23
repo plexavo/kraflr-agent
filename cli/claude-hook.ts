@@ -103,7 +103,11 @@ try {
       try {
         // The runtime may answer with a reminder to record research: context beside a prompt, or one held turn. Neither is a permission decision.
         const answer = (await client.call('hook', payload, 3000)) as { context?: unknown; hold?: unknown } | undefined
-        if (name === 'UserPromptSubmit' && typeof answer?.context === 'string') { reply({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: answer.context } }); process.exit(0) }
+        // Kraflr puts the saved state in front of the session at its start and again with every prompt, so the method does not
+        // depend on the agent remembering to ask.
+        if ((name === 'UserPromptSubmit' || name === 'SessionStart') && typeof answer?.context === 'string') {
+          reply({ hookSpecificOutput: { hookEventName: name, additionalContext: answer.context } }); process.exit(0)
+        }
         if (name === 'Stop' && typeof answer?.hold === 'string') { reply({ decision: 'block', reason: answer.hold }); process.exit(0) }
         break
       }

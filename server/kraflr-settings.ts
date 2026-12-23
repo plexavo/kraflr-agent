@@ -2,7 +2,15 @@ import { readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
-interface Settings { burpMcpUrl?: string; browserCdpUrl?: string }
+interface Settings {
+  burpMcpUrl?: string
+  /**
+   * Per panel, the models the researcher is willing to have work on that target, as substrings matched against whatever the
+   * adapter reports. Configuration, not research evidence, so it lives here rather than in a scope revision: changing it
+   * must not fork the scope version and stop every running agent.
+   */
+  modelAllowList?: Record<string, string[]>
+}
 
 const settingsPath = (dataDir: string) => join(dataDir, 'settings.json')
 
@@ -33,11 +41,31 @@ export function resolveBurpUrl(dataDir: string): string | undefined {
   return env || readKraflrSettings(dataDir).burpMcpUrl
 }
 
+/** The models allowed to work on a panel, or undefined when the researcher has not restricted it. */
+export function modelAllowList(dataDir: string, panelId: string): string[] | undefined {
+  const saved = readKraflrSettings(dataDir).modelAllowList?.[panelId]
+  return Array.isArray(saved) && saved.length ? saved : undefined
+}
+
+/** Replaces one panel's allow list. An empty list removes the restriction rather than forbidding everything. */
+export function saveModelAllowList(dataDir: string, panelId: string, models: string[]) {
+  const all = { ...readKraflrSettings(dataDir).modelAllowList }
+  const cleaned = models.map((model) => model.trim().toLowerCase()).filter(Boolean).slice(0, 20)
+  if (cleaned.length) all[panelId] = cleaned
+  else delete all[panelId]
+  writeKraflrSettings(dataDir, { modelAllowList: all })
+  return cleaned
+}
+
 /**
- * The researcher's Chrome DevTools endpoint (the browser they opened with `--remote-debugging-port=9222`).
- * `KRAFLR_BROWSER_CDP_URL` is the per-launch override; the saved setting is the default and survives restarts.
+ * Whether a model the adapter reported is one the researcher allowed. Kraflr cannot choose a model for a native agent — that
+ * happens inside the agent's own interface — so this is a warning the researcher acts on, never a block that pretends
+ * otherwise. A session whose model is not known yet is not flagged.
  */
-export function resolveBrowserCdpUrl(dataDir: string): string | undefined {
-  const env = process.env.KRAFLR_BROWSER_CDP_URL?.trim()
-  return env || readKraflrSettings(dataDir).browserCdpUrl
+export function modelOffList(dataDir: string, panelId: string, model: string | undefined) {
+  const allowed = modelAllowList(dataDir, panelId)
+  if (!allowed || !model?.trim()) return
+  const reported = model.trim().toLowerCase()
+  if (allowed.some((name) => reported.includes(name))) return
+  return `Running on ${model}, which is not in this panel's allow list (${allowed.join(', ')}). Kraflr cannot change a native agent's model; switch it in the agent's own interface, or widen the list.`
 }

@@ -35,7 +35,7 @@ test('terminal: a workspace folder that is not absolute is rejected with a messa
   const type = async (text: string) => { terminal.write(text); await delay(120) }
   const enter = async () => { terminal.write('\r'); await delay(120) }
   try {
-    await click('New panel'); await until('Type of security research')
+    await click('New research panel'); await until('Type of security research')
     terminal.write('\x1b[C'); await delay(200); await until('Authorized targets')
     // Switching from code review to web testing must not leave the code-review value in the Access field.
     await until('Read-only testing (no state changes)'); assert.doesNotMatch(current(), /‹ Read only ›/)

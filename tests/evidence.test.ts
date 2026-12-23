@@ -46,7 +46,7 @@ test('saved leads survive migration, retain decisions, and reach a fresh parent 
   store.close()
 
   const beforeEvidence = new DatabaseSync(file)
-  beforeEvidence.exec('DROP TABLE agent_records; ALTER TABLE scope_revisions DROP COLUMN roeReference; ALTER TABLE agent_sessions DROP COLUMN role; DROP TABLE verification_runs; DROP TABLE verification_fixture; DROP TABLE lead_reviews; PRAGMA user_version = 8')
+  beforeEvidence.exec('DROP TABLE agent_records; ALTER TABLE scope_revisions DROP COLUMN roeReference; ALTER TABLE agent_sessions DROP COLUMN role; DROP TABLE verification_runs; DROP TABLE verification_fixture; DROP TABLE lead_reviews; DROP TABLE panel_stages; DROP TABLE journal; DROP TABLE model_events; ALTER TABLE panels DROP COLUMN proofLevel; DROP TABLE coverage; PRAGMA user_version = 8')
   beforeEvidence.close()
   store = openStore(file)
   const sessions: AgentTerminalInfo[] = ['opencode', 'cline'].map((kind, index) => ({

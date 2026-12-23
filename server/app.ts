@@ -16,6 +16,7 @@ import type { SourceReviewEngine } from './source-review-engine.ts'
 import { evidenceIdPattern, evidenceTags, leadStatuses } from '../shared/evidence.ts'
 import type { EvidenceTag, SaveLeadReview } from '../shared/evidence.ts'
 import { researchBrief } from './research-brief.ts'
+import { staleInvestigation } from './context-pack.ts'
 import { exportResearchBrief } from './research-team.ts'
 import { createRepositoryCheckouts } from './repository-checkout.ts'
 
@@ -142,6 +143,11 @@ export function buildApp(store: ResearchStore, port: number, options: AppOptions
   app.get('/api/investigation', async () => ({
     sessions: await options.terminals?.dashboardSessions() ?? [],
     counts: store.countLeads(), research: store.activeResearch(),
+    // Investigations left in the middle, so a dropped thread is visible from the front page rather than only on opening it.
+    stale: store.listPanels().map((panel) => {
+      const stale = staleInvestigation(store, panel.id)
+      return stale && { panelId: panel.id, panelName: panel.name, ...stale }
+    }).filter(Boolean),
   }))
   app.get<{ Params: PanelParams }>('/api/panels/:id/repository-suggestion', { schema: { params: panelParams } },
     async ({ params }) => store.latestRepositorySuggestion(params.id))

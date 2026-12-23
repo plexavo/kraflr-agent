@@ -14,6 +14,30 @@ export interface Skill {
   body: string
 }
 
+/**
+ * A methodology pack: a skill folder of `SKILL.md` plus `references/*.md`, installed into a session's own folder so the
+ * agent reads the parts it needs with its file tools instead of being handed twenty thousand words at launch.
+ *
+ * The version and the content hash travel with it. The version is what the researcher reads; the hash is what makes a
+ * record answerable later, because "the agent was told the method" means nothing unless you can say which method.
+ */
+export interface SkillPack {
+  id: string
+  name: string
+  description: string
+  /** Bumped by hand when the method changes in a way that matters to a reader of old records. */
+  version: number
+  /** sha256 over every file in the pack, so two sessions can be compared exactly. */
+  hash: string
+  /** Served paths relative to the pack folder, `SKILL.md` first. */
+  files: { path: string; body: string }[]
+}
+
+/** The one line an agent's instructions carry, pointing at the installed pack. */
+export function packInstruction(pack: SkillPack, folder: string) {
+  return `Kraflr research method, version ${pack.version} (${pack.hash.slice(0, 12)}): read ${folder}/SKILL.md now, before anything else, and follow it. It tells you which of its ${folder}/references/ files to read for the step you are on. ${pack.description}`
+}
+
 const slugPattern = /^[a-z0-9][a-z0-9-]{0,79}$/
 export const skillIdPattern = slugPattern.source
 

@@ -26,6 +26,7 @@
 - Runs **Claude Code**, **OpenCode** and **Cline** side by side, up to four sessions, as a Parent and its Children.
 - Covers **open-source code review** and **web application testing**, each with a saved scope.
 - Keeps **Leads**, **Killed leads** and **Findings** in one place, with a report export.
+- Keeps the **investigation itself** — the application profile, anomalies, hypotheses, experiments and the written reasons work stopped — so a new session, on any model, picks up the thread instead of starting again.
 - Lets agents verify leads their own way; a **Verify** button on a lead reminds an agent to check it.
 - Gives agents **Semgrep** and **Burp Suite** through one tool gateway.
 
@@ -84,7 +85,15 @@ You also need `git`. Semgrep and Burp Suite are optional. On a minimal system th
 
 ## Leads and Findings
 
-A lead becomes a Finding when an agent confirms it with proof, a control case and a severity (Critical / High / Medium / Low), or you accept it yourself with your own severity. An agent moves a lead it tested and ruled out to Killed leads with its reason, and you can reopen it. Claude Code sessions are reminded to keep these records current.
+A lead becomes a Finding when an agent confirms it with proof, a control case and a severity (Critical / High / Medium / Low), or you accept it yourself with your own severity. Claude Code sessions are reminded to keep these records current.
+
+Closing a lead somebody is tracking takes a written checkpoint and then your agreement: the agent records what it tried, what it verified, which hypotheses it rejected and what is still unknown, and the lead stays open until you approve the closure or send it back. A dead end that was never a lead is saved straight away.
+
+## The research method
+
+Agents are given a method, not just a scope: understand the application before testing it, record what you saw, explain what does not fit, test one claim that could be false, and write down why you stopped. Kraflr keeps that record in a **Journal** tab and hands it back to every session, because a model's conversation is not a record — it is lost at the end of the session and cannot be given to a different model.
+
+What Kraflr actually enforces, and what it can only surface, is set out plainly in the [guide](docs/guide.md#what-kraflr-can-and-cannot-block). It refuses a record that does not say what the method requires, a test above the proof level you set, a closure with no checkpoint, a session reviewing its own work, and report drafting while a Finding has had no independent review. It cannot police what an agent does in its own terminal, and it does not pretend to.
 
 ## Skills
 
@@ -106,6 +115,7 @@ Open the **Skills** tab for a library of short written instructions you can inje
 | Command | What it does |
 | --- | --- |
 | `kraflr panels` | Lists your research panels. Add `--json` for the full records. |
+| `kraflr backup "before the upgrade"` | Copies the database and side-cars into a labelled folder you can restore by hand. |
 | `kraflr delete "My panel"` | Deletes one panel, by name or ID. |
 | `kraflr delete all panels` | Deletes every panel. Settings and your skills stay. |
 | `kraflr upgrade` | Installs the latest release. Your data is not changed. |

@@ -44,6 +44,10 @@ export interface AgentTerminalInfo extends AgentTelemetry {
   detail?: string
   /** Why this agent can no longer continue. Cleared when it completes a turn again. */
   stoppage?: AgentStoppage
+  /** Whether this session has asked Kraflr for the saved investigation state since it started. */
+  stateRead?: boolean
+  /** A method signal for the researcher, such as a session that never read the state. Never a block. */
+  methodWarning?: string
 }
 
 export interface AgentStoppage {

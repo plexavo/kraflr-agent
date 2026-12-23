@@ -7,7 +7,11 @@ export class InputDecoder {
     this.buffer += text
     if (this.buffer.length > 128_000) { this.buffer = ''; return [] }
     const keys: Key[] = []
-    const escape: Record<string, string> = { '\x1b[A':'up','\x1b[B':'down','\x1b[C':'right','\x1b[D':'left','\x1b[H':'home','\x1b[F':'end','\x1b[3~':'delete','\x1b[5~':'pageup','\x1b[6~':'pagedown','\x1b[Z':'backtab' }
+    const escape: Record<string, string> = { '\x1b[A':'up','\x1b[B':'down','\x1b[C':'right','\x1b[D':'left','\x1b[H':'home','\x1b[F':'end','\x1b[3~':'delete','\x1b[5~':'pageup','\x1b[6~':'pagedown','\x1b[Z':'backtab',
+      // Function keys, in both the forms terminals send them. They label the controls on screen, so they have to arrive.
+      // A focused agent pane bypasses this decoder entirely, so F-keys still reach the CLI running in it.
+      '\x1bOP':'f1','\x1bOQ':'f2','\x1bOR':'f3','\x1bOS':'f4','\x1b[11~':'f1','\x1b[12~':'f2','\x1b[13~':'f3','\x1b[14~':'f4',
+      '\x1b[15~':'f5','\x1b[17~':'f6','\x1b[18~':'f7' }
     while (this.buffer) {
       if (this.paste) {
         const end = this.buffer.indexOf('\x1b[201~')

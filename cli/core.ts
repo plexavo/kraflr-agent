@@ -25,13 +25,20 @@ import{createSurfaceMap}from'../server/surface-map.ts'
 import{createLeadActions}from'./lead-actions.ts'
 import{createReplay}from'../server/replay.ts'
 import{checkGatewayStatus}from'../server/mcp-gateway-status.ts'
-import{checkBrowserStatus}from'../server/browser-status.ts'
-import{createBrowserBridge}from'../server/browser-bridge.ts'
-import{resolveBurpUrl,resolveBrowserCdpUrl,writeKraflrSettings}from'../server/kraflr-settings.ts'
+import{resolveBurpUrl,writeKraflrSettings}from'../server/kraflr-settings.ts'
 import{createSemgrepScan}from'../server/semgrep-scan.ts'
 import{loadSkills}from'../server/skills.ts'
 import{skillMessage}from'../shared/skills.ts'
-import{inWebScope,parseWebTargets}from'../shared/web-scope.ts'
+import{parseWebTargets}from'../shared/web-scope.ts'
+import{describeBackup,migrationLabel,pruneBackups,restoreInstructions,snapshotWorkspace}from'./backup.ts'
+import{agentResume,agentState,decideClosure,journalHelp,proofCeiling,readCoverage,recordCheckpoint,recordCoverage,recordJournal,requireCheckpointForClaim,requestStage}from'./journal-commands.ts'
+import{JournalError,journalInput,journalTypes,parseJournal,proofLevelLabels,type JournalType}from'../shared/journal.ts'
+import{providerFor,refusalActions,refusalOutcomes,type RefusalOutcome}from'../shared/model-events.ts'
+import{isOwnerOnlyStage,stageLabels,stages,type Stage}from'../shared/investigation.ts'
+import type{AgentTerminalInfo}from'../shared/agent-terminal.ts'
+import{buildContextPack,packMarkdown}from'../server/context-pack.ts'
+import{parseJournalMarkdown}from'../server/journal-import.ts'
+import{modelAllowList,modelOffList,saveModelAllowList}from'../server/kraflr-settings.ts'
 
 export async function runCore(dataDir: string) {
   dataDir = resolve(dataDir); await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -43,7 +50,17 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
   const key = createHash('sha256').update(process.platform === 'win32' ? dataDir.toLowerCase() : dataDir).digest('hex').slice(0, 24)
   const socketPath = process.platform === 'win32' ? `\\\\.\\pipe\\kraflr-terminal-${key}` : join(tmpdir(), `kraflr-${process.getuid?.() ?? 'user'}-${key}.sock`)
   const token = randomBytes(32).toString('hex')
-  const store = openStore(join(dataDir, 'kraflr.sqlite'))
+  // A schema change always takes a copy of the research first. If the copy cannot be written, the migration does not run:
+  // being unable to go back is a worse failure than not starting.
+  const store = openStore(join(dataDir, 'kraflr.sqlite'), {
+    beforeMigrate({ from, to, snapshot }) {
+      const result = snapshotWorkspace(dataDir, migrationLabel(from, to), snapshot)
+      pruneBackups(dataDir)
+      console.log(`Kraflr is upgrading this workspace from schema v${from} to v${to}.`)
+      console.log(describeBackup(result))
+      console.log(restoreInstructions(dataDir, result))
+    },
+  })
   store.interruptResearchRuns()
   let terminalTeam:ReturnType<typeof createResearchTeam>|undefined
   const traffic=createTrafficLog(join(dataDir,'traffic'))
@@ -71,8 +88,6 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
   const reminders=createRecordingReminders(store)
   // Skills: bundled ones ship with the release; `<dataDir>/skills` lets the researcher add or override their own. The researcher-visible list reads from both and the user folder wins on a name clash.
   const bundledSkills=fileURLToPath(new URL('../skills/',import.meta.url)),userSkills=join(dataDir,'skills')
-  // Browser bridge: connects to the researcher's own Chrome via CDP. The URL is resolved live so saving a new one takes effect without a restart.
-  const browser=createBrowserBridge(()=>resolveBrowserCdpUrl(dataDir))
   let closing = false
   const owner = (supplied: unknown) => typeof supplied === 'string' && supplied.length === token.length && timingSafeEqual(Buffer.from(supplied), Buffer.from(token))
   const inject = async (method: string, url: string, payload?: unknown) => {
@@ -118,13 +133,42 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
                   const workspace = panel.scopeHistory[0]?.checkoutPath || panel.scopeHistory[0]?.workspacePath
                   if (workspace) semgrep.ensureScanned(agent.panelId, workspace)
                 }
+                const stage = store.readStage(agent.panelId), ceiling = proofCeiling(store, agent.panelId)
+                // `state` is the compiled pack: the part of this response that depends only on the records, and the part a
+                // different model can be handed unchanged. The team roster below it is live and deliberately kept separate.
                 result = { scope: agentContext(panel).text, brief: researchBrief(store, agent.panelId), map: surface.get(agent.panelId)?.text ?? '',
+                  stage: stage.stage, stageLabel: stageLabels[stage.stage], stageReason: stage.reason,
+                  proofLevel: ceiling, proofLevelMeaning: proofLevelLabels[ceiling],
+                  state: agentState(store, agent, {}),
                   team: native.terminals.list().filter(item => item.panelId === agent.panelId && item.scopeVersion===agent.scopeVersion && item.state === 'running').map(item => ({ id:item.id,label:item.label,parent:item.parent,role:item.parent?'parent':'child',kind:item.kind,ready:item.promptReady!==false&&!item.modelSelectionRequired,reason:item.modelSelectionRequired?'Confirm model':item.readinessReason })) }
+                reminders.readState(agent.id)
               }
               else if(request.method==='inbox')result=collaboration.inbox(agent)
               else if (request.method === 'note') {
                 if(typeof params.text!=='string'||!params.text.trim()||params.text.length>1000)throw new StoreError(400,'Provide a short progress note.')
+                requireCheckpointForClaim(store,agent,params.text)
                 progress.set(agent.id,{text:native.redact(agent.id,params.text),at:new Date().toISOString()});result={updated:true}
+              }
+              // The typed research journal. Validated here, so a record that does not state what the method requires is not saved at all.
+              else if (request.method === 'journal') {
+                if(typeof params.type!=='string'||!journalTypes.includes(params.type as JournalType))throw new StoreError(400,journalHelp())
+                result=recordJournal(store,agent,params.type as JournalType,params,text=>native.redact(agent.id,text))
+                reminders.recorded(agent.id)
+              }
+              else if (request.method === 'state') {result=agentState(store,agent,params);reminders.readState(agent.id)}
+              else if (request.method === 'resume') result=agentResume(store,agent,params)
+              else if (request.method === 'stage') result=requestStage(store,agent,params)
+              else if (request.method === 'checkpoint') {
+                result=recordCheckpoint(store,agent,params,text=>native.redact(agent.id,text))
+                reminders.recorded(agent.id)
+              }
+              else if (request.method === 'refusal') {
+                // An agent can report that a model would not do something. Recorded, never acted on: Kraflr does not rewrite prompts to get around a refusal.
+                if(typeof params.outcome!=='string'||!refusalOutcomes.includes(params.outcome as RefusalOutcome))throw new StoreError(400,`Give --outcome as one of: ${refusalOutcomes.join(', ')}.`)
+                const event=store.addModelEvent({panelId:agent.panelId,agentId:agent.id,model:agent.model??'',provider:providerFor(agent.model??'',agent.kind),
+                  adapter:agent.kind,stage:store.readStage(agent.panelId).stage,task:native.redact(agent.id,typeof params.task==='string'?params.task:''),
+                  scopeGiven:true,outcome:params.outcome as RefusalOutcome,auto:false,detail:native.redact(agent.id,typeof params.detail==='string'?params.detail:'')})
+                result={recorded:true,id:event.id,hint:'Recorded in the refusal log. The researcher fills in what they did next and how long it cost.'}
               }
               else if (request.method === 'ask'||request.method==='send') {
                 if(typeof params.to!=='string'||params.to.length>100)throw new StoreError(400,'Choose a teammate ID or unique name.')
@@ -151,41 +195,13 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
               } else if (request.method === 'kill') {
                 result=killLead(store,agent,params,text=>native.redact(agent.id,text))
                 reminders.recorded(agent.id)
-              } else if (request.method === 'browser') {
-                const panel=store.readPanel(agent.panelId)
-                if(panel.type!=='web')throw new StoreError(409,'The browser bridge is available on web application panels only.')
-                if(!browser.configured())throw new StoreError(409,'The browser bridge is not configured. The researcher sets its URL in Kraflr (Tools tab → Set browser CDP URL).')
-                const targets=parseWebTargets(panel.scopeHistory[0]?.webTargets??'').targets
-                const operation=params.operation
-                if(operation==='tabs'){
-                  const tabs=await browser.listTabs()
-                  // Only authorised tabs are visible to agents, so a signed-in tab on an unrelated site is never exposed.
-                  const authorized=tabs.filter(tab=>{try{return inWebScope(targets,new URL(tab.url))}catch{return false}}).map(tab=>({id:tab.id,title:tab.title,url:tab.url}))
-                  traffic.append({panelId:agent.panelId,agentId:agent.id,agent:agent.label,kind:'command',text:`browser tabs → ${authorized.length} authorised tab(s)`})
-                  result={tabs:authorized}
-                }else if(operation==='fetch'){
-                  const requested=typeof params.url==='string'?params.url.trim():''
-                  if(!requested)throw new StoreError(400,'browser fetch <url>')
-                  let parsed:URL;try{parsed=new URL(requested)}catch{throw new StoreError(400,'That is not a valid absolute URL.')}
-                  if(!inWebScope(targets,parsed))throw new StoreError(403,'That URL is outside the authorized targets.')
-                  const tabs=(await browser.listTabs()).filter(tab=>{try{return inWebScope(targets,new URL(tab.url))}catch{return false}})
-                  if(!tabs.length)throw new StoreError(409,'No authorized tab is open in the browser right now.')
-                  const picked=typeof params.tab==='string'&&params.tab?tabs.find(tab=>tab.id===params.tab):tabs[0]
-                  if(!picked)throw new StoreError(409,'That tab is not open, or it is not an authorized target.')
-                  const method=typeof params.method==='string'&&/^[A-Z]{3,8}$/.test(params.method.toUpperCase())?params.method.toUpperCase():'GET'
-                  const headers:Record<string,string>={}
-                  if(params.headers&&typeof params.headers==='object'&&!Array.isArray(params.headers)){
-                    for(const[name,value]of Object.entries(params.headers as Record<string,unknown>)){
-                      if(typeof value!=='string'||!/^[A-Za-z0-9!#$%&'*+\-.^_`|~]{1,80}$/.test(name))continue
-                      headers[name]=value.slice(0,2000)
-                    }
-                  }
-                  const body=typeof params.body==='string'?params.body.slice(0,128_000):undefined
-                  traffic.append({panelId:agent.panelId,agentId:agent.id,agent:agent.label,kind:'command',text:`browser fetch ${method} ${requested.slice(0,500)}`})
-                  result=await browser.fetchInTab({tabId:picked.id,url:requested,method,headers,body})
-                }else throw new StoreError(400,'browser <tabs|fetch>')
+              } else if (request.method === 'coverage') {
+                // The coverage ledger: record/move a surface × risk row, or read the ledger for this scope.
+                if (params.list) result = readCoverage(store, agent, typeof params.outcome === 'string' ? params.outcome as import('../shared/coverage.ts').CoverageOutcome : undefined)
+                else { result = recordCoverage(store, agent, params, text => native.redact(agent.id, text)); reminders.recorded(agent.id) }
               } else if (request.method === 'record') {
                 if (typeof params.text !== 'string' || params.text.length > 128_000) throw new StoreError(400, 'Provide a bounded structured report.')
+                requireCheckpointForClaim(store,agent,params.text)
                 const text=native.redact(agent.id,params.text),parsed = report(text)
                 if (!parsed.structured) throw new StoreError(400, 'The report needs a valid kraflr-result JSON block.')
                 if (store.activeResearch().some(item => item.panelId === agent.panelId)) throw new StoreError(409, 'Return the report to the current assignment; it is already being recorded.')
@@ -193,12 +209,97 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
                   reply:parsed.reply,summary:parsed.summary,fullReply:text,leads:parsed.leads,tasks:[],deadEnds:parsed.deadEnds,nextSteps:parsed.nextSteps }
                 store.startResearchRun(run); store.saveResearchRun({ ...run,status:'completed' }); result = { id:run.id,leads:parsed.leads.length }
                 reminders.recorded(agent.id)
-              } else throw new StoreError(403, 'Agents can only use their scoped context, collaboration, lead and report commands.')
+              } else throw new StoreError(403, 'Agents can only use their scoped state, journal, collaboration, lead and report commands: context, state, resume, note, stage, checkpoint, refusal, map, lead, confirm, kill, coverage, record, ask, send, inbox.')
             } else {
               if (!owner(request.token)) throw new StoreError(403, 'This runtime capability is unavailable.')
               if (request.method === 'ping') result = { pid:process.pid,version:1 }
               else if(request.method==='terminal-views')result={attached:[...attached.keys()]}
               else if(request.method==='map'){store.readPanel(String(params.panel));result=surface.get(String(params.panel))??{text:'',updatedAt:''}}
+              else if(request.method==='coverage'){const panel=store.readPanel(String(params.panel));result={rows:store.listCoverage(panel.id,panel.scopeVersion),counts:store.coverageCounts(panel.id,panel.scopeVersion)}}
+              // Where the investigation stands. The researcher can set any stage, including the endings an agent may only ask for.
+              else if(request.method==='stage'){
+                if(typeof params.panel!=='string')throw new StoreError(400,'Choose a research panel.')
+                if(typeof params.stage!=='string')result={current:store.readStage(params.panel),history:store.stageHistory(params.panel)}
+                else{
+                  const stage=params.stage.toUpperCase().replace(/[\s-]+/g,'_') as Stage
+                  if(!stages.includes(stage))throw new StoreError(400,`Use one of: ${stages.join(', ')}.`)
+                  const reason=typeof params.reason==='string'?params.reason:''
+                  // An ending needs the written account behind it, exactly as it does for an agent.
+                  if(isOwnerOnlyStage(stage)&&!store.listJournal(params.panel,'checkpoint',store.readPanel(params.panel).scopeVersion,1).length){
+                    throw new StoreError(409,`Record a checkpoint before marking this investigation ${stageLabels[stage]}: what was investigated, verified, rejected and still unknown. Ask the running agent for one, or write it yourself in the Journal tab.`)
+                  }
+                  result=store.moveStage(params.panel,stage,reason,{agentLabel:'Researcher'})
+                }
+              }
+              else if(request.method==='proof-level'){
+                if(typeof params.panel!=='string'||typeof params.level!=='number')throw new StoreError(400,'Choose a panel and a proof level of 0, 1 or 2.')
+                const panel=store.setProofLevel(params.panel,params.level)
+                result={proofLevel:panel.proofLevel,effective:proofCeiling(store,params.panel),meaning:proofLevelLabels[proofCeiling(store,params.panel)]}
+              }
+              else if(request.method==='journal'){
+                if(typeof params.panel!=='string')throw new StoreError(400,'Choose a research panel.')
+                if(typeof params.id==='string'){const record=store.readJournal(params.panel,params.id);if(!record)throw new StoreError(404,'No such research record.');result=record}
+                else{if(!Number.isSafeInteger(params.offset??0)||(params.offset??0)<0)throw new StoreError(400,'Choose a valid offset.');result=store.journalPage(params.panel,params.offset??0)}
+              }
+              // The researcher writing a record themselves: a profile from their own reading, or the independent review a Finding needs.
+              else if(request.method==='journal-write'){
+                if(typeof params.panel!=='string'||typeof params.type!=='string'||!journalTypes.includes(params.type as JournalType))throw new StoreError(400,journalHelp())
+                const panel=store.readPanel(params.panel)
+                let payload
+                try{payload=parseJournal(params.type as JournalType,journalInput(params.type as JournalType,params as Record<string,unknown>))}
+                catch(error){throw error instanceof JournalError?new StoreError(400,error.message):error}
+                if(params.type==='review')(payload as {reviewerKind:'agent'|'researcher'}).reviewerKind='researcher'
+                result=store.addJournal({panelId:params.panel,scopeVersion:panel.scopeVersion,type:params.type as JournalType,payload:payload as never,
+                  supersedes:typeof params.supersedes==='string'?params.supersedes:null,agentId:null,agentLabel:'Researcher',model:'',provider:''})
+              }
+              // A lead an agent asked to close. The researcher decides; the agent's account and its checkpoint are already on the lead.
+              else if(request.method==='closure'){
+                if(typeof params.panel!=='string'||typeof params.leadId!=='string'||!['approve','reject'].includes(String(params.decision)))throw new StoreError(400,'Choose a lead and approve or reject its closure.')
+                result=decideClosure(store,params.panel,params.leadId,params.decision as 'approve'|'reject',typeof params.note==='string'?params.note:'')
+              }
+              else if(request.method==='model-events'){
+                if(!Number.isSafeInteger(params.offset??0)||(params.offset??0)<0)throw new StoreError(400,'Choose a valid offset.')
+                result={...store.listModelEvents(params.offset??0),rates:store.refusalRates(14)}
+              }
+              else if(request.method==='record-refusal'){
+                if(typeof params.outcome!=='string'||!refusalOutcomes.includes(params.outcome as RefusalOutcome))throw new StoreError(400,`Give an outcome: ${refusalOutcomes.join(', ')}.`)
+                result=store.addModelEvent({panelId:typeof params.panel==='string'?params.panel:null,model:typeof params.model==='string'?params.model:'',
+                  provider:typeof params.provider==='string'&&params.provider?params.provider:providerFor(typeof params.model==='string'?params.model:''),
+                  tier:params.tier==='verified_program'?'verified_program':params.tier==='standard'?'standard':'unknown',
+                  adapter:typeof params.adapter==='string'?params.adapter:'',stage:typeof params.panel==='string'?store.readStage(params.panel).stage:'',
+                  task:typeof params.task==='string'?params.task:'',scopeGiven:params.scopeGiven===true,outcome:params.outcome as RefusalOutcome,
+                  nextAction:refusalActions.includes(params.nextAction as never)?params.nextAction as never:'none',
+                  minutesLost:typeof params.minutesLost==='number'?params.minutesLost:0,auto:false,detail:typeof params.detail==='string'?params.detail:''})
+              }
+              // Which models the researcher is willing to have work on this target. Read with no list, set with one.
+              else if(request.method==='model-allow-list'){
+                if(typeof params.panel!=='string')throw new StoreError(400,'Choose a research panel.')
+                store.readPanel(params.panel)
+                if(!Array.isArray(params.models))result={models:modelAllowList(dataDir,params.panel)??[]}
+                else result={models:saveModelAllowList(dataDir,params.panel,params.models.filter((item:unknown)=>typeof item==='string'))}
+              }
+              // Research notes written outside Kraflr, read into the journal as records rather than retyped.
+              else if(request.method==='import-journal'){
+                if(typeof params.panel!=='string'||typeof params.text!=='string')throw new StoreError(400,'Choose a panel and give the Markdown to import.')
+                if(params.text.length>200_000)throw new StoreError(400,'That file is too large to import; split it.')
+                const panel=store.readPanel(params.panel)
+                const parsed=parseJournalMarkdown(params.text)
+                const saved:string[]=[],problems=[...parsed.problems]
+                for(const entry of parsed.records){
+                  try{
+                    const payload=parseJournal(entry.type,journalInput(entry.type,entry.flags))
+                    if(entry.type==='review')(payload as {reviewerKind:'agent'|'researcher'}).reviewerKind='researcher'
+                    saved.push(store.addJournal({panelId:params.panel,scopeVersion:panel.scopeVersion,type:entry.type,payload:payload as never,
+                      supersedes:null,agentId:null,agentLabel:'Imported',model:'',provider:''}).id)
+                  }catch(error){problems.push(`${entry.heading}: ${error instanceof JournalError?error.message.split('\n').slice(1,-1).join(' '):(error as Error).message}`)}
+                }
+                result={imported:saved.length,ids:saved,problems}
+              }
+              // The compiled pack as markdown, for reading or for pasting into any other agent or model.
+              else if(request.method==='pack'){
+                if(typeof params.panel!=='string')throw new StoreError(400,'Choose a research panel.')
+                result={markdown:packMarkdown(buildContextPack(store,params.panel,typeof params.task==='string'?params.task:''))}
+              }
               else if(request.method==='gateway-status'){result=await checkGatewayStatus(resolveBurpUrl(dataDir))}
               else if(request.method==='burp-url'){result={url:resolveBurpUrl(dataDir)??'',fromEnv:Boolean(process.env.KRAFLR_BURP_MCP_URL?.trim())}}
               else if(request.method==='set-burp-url'){
@@ -207,15 +308,6 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
                 if(url){try{const parsed=new URL(url);if(!['http:','https:'].includes(parsed.protocol))throw new Error()}catch{throw new StoreError(400,'That is not a valid http(s) URL.')}}
                 writeKraflrSettings(dataDir,{burpMcpUrl:url})
                 result={url:resolveBurpUrl(dataDir)??''}
-              }
-              else if(request.method==='browser-status'){result=await checkBrowserStatus(resolveBrowserCdpUrl(dataDir))}
-              else if(request.method==='browser-url'){result={url:resolveBrowserCdpUrl(dataDir)??'',fromEnv:Boolean(process.env.KRAFLR_BROWSER_CDP_URL?.trim())}}
-              else if(request.method==='set-browser-url'){
-                if(typeof params.url!=='string')throw new StoreError(400,'Give a browser CDP URL, or leave it blank to clear it.')
-                const url=params.url.trim()
-                if(url){try{const parsed=new URL(url);if(!['http:','https:'].includes(parsed.protocol))throw new Error()}catch{throw new StoreError(400,'That is not a valid http(s) URL.')}}
-                writeKraflrSettings(dataDir,{browserCdpUrl:url})
-                result={url:resolveBrowserCdpUrl(dataDir)??''}
               }
               else if(request.method==='skills'){
                 // Skills injected into an agent are messages from the researcher the agent is asked to apply from now on; the list is read lazily so a new file in <dataDir>/skills appears without a restart.
@@ -275,7 +367,12 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
                 sizes.set(session.id,size);for(const client of clients)if(client!==socket&&client.writableLength<maxFrame)client.write(JSON.stringify({event:'terminal-size',id:session.id,...size})+'\n')
                 result=session
               }
-              else if (request.method === 'api') {result = await inject(params.method ?? 'GET', params.path ?? '', params.body);if(params.path==='/api/investigation')result={...(result as object),research:(result as {research:Parameters<typeof runSummary>[0][]}).research.map(runSummary),progress:Object.fromEntries(progress)}}
+              else if (request.method === 'api') {result = await inject(params.method ?? 'GET', params.path ?? '', params.body);if(params.path==='/api/investigation')result={...(result as object),research:(result as {research:Parameters<typeof runSummary>[0][]}).research.map(runSummary),progress:Object.fromEntries(progress)}
+                // Whether each session has read the saved state, and whether it is on a model the researcher allowed. Both are
+                // signals for the researcher, not blocks on the agent: Kraflr can see them, and cannot change either one.
+                if(params.path==='/api/agents/sessions')result=(result as AgentTerminalInfo[]).map(item=>{
+                  const adoption=reminders.adoption(item),offList=modelOffList(dataDir,item.panelId,item.model)
+                  return {...item,...adoption,methodWarning:offList??adoption.methodWarning}})}
               else if(request.method==='research-record'){
                 if(!Number.isSafeInteger(params.offset??0)||(params.offset??0)<0)throw new StoreError(400,'Choose a valid record offset.')
                 result=recordSlice(store.readResearchRun(params.panel,params.id),params.offset??0)

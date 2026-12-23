@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { packageVersion } from './maintenance.ts'
 import { homedir } from 'node:os'
 import type { RpcClient } from './ipc.ts'
 import { InputDecoder, type Key } from './input.ts'
@@ -10,7 +12,11 @@ import { parseWebTargets } from '../shared/web-scope.ts'
 import { burpHint } from '../shared/burp.ts'
 import { kickoffPrompt, huntDepths, type HuntDepth } from '../shared/kickoff-prompt.ts'
 import { agentDetails, type AgentTerminalInfo } from '../shared/agent-terminal.ts'
-import { agentKilled, confirmationNote, findingSeverity, severities, severityLabels, type EvidenceLead, type EvidenceTag, type Severity } from '../shared/evidence.ts'
+import { agentKilled, closureRequest, confirmationNote, findingSeverity, severities, severityLabels, type EvidenceLead, type EvidenceTag, type Severity } from '../shared/evidence.ts'
+import { journalLabels, journalSummary, journalTypes, proofLevelLabels, proofLevels, type JournalRecord, type JournalType } from '../shared/journal.ts'
+import { coverageOutcomes, coverageOutcomeLabels, coverageSummaryLine, openCoverageOutcomes, type CoverageOutcome, type CoverageRow } from '../shared/coverage.ts'
+import { stageLabels, stages, type StageRecord } from '../shared/investigation.ts'
+import { refusalOutcomeLabels, type ModelEvent, type RefusalRate } from '../shared/model-events.ts'
 import { activity, activityGlyph, activityLabels, activityTone, assignedWork, visibleAttention, visibleLimit, orbit, kraflrAscii } from './activity.ts'
 import { TerminalInput, type TerminalInputEvent } from './terminal-input.ts'
 import type { AgentAttention } from '../shared/agent-terminal.ts'
@@ -21,9 +27,11 @@ type Field={label:string;value:string;options?:string[];cursor?:number;onChange?
 type Form={title:string;fields:Field[];selected:number;submit:(values:string[])=>Promise<void>}
 type Pane={screen:PaneScreen;panel:string;cols:number;rows:number;scroll:number;lastOutput:number;owned:boolean;attaching:boolean;error:string;queue:{text:string;generated:boolean}[];sending:boolean}
 /** Left-side tabs for the selected panel. The agent-pane view is the implicit default when no tab is active; clicking an active tab deselects it to go back to the agents. */
-const tabs=['Findings','Scope','Agent controls','Record','Tools','Skills'] as const
+const tabs=['Findings','Journal','Scope','Agent controls','Record','Tools','Skills'] as const
 type TabName=typeof tabs[number]
 interface SkillSummary{id:string;name:string;description:string}
+interface StageState{current:StageRecord;history:StageRecord[]}
+interface JournalPage{records:JournalRecord[];more:boolean;counts:Record<JournalType,number>&{total:number}}
 /** The three security-evidence tags shown in the unified Findings tab. General evidence stays in Research record. */
 const findingTags: EvidenceTag[]=['lead','killed_lead','finding']
 const tagLabels:Record<EvidenceTag,string>={general:'General',lead:'Lead',killed_lead:'Killed',finding:'Confirmed Finding'}
@@ -32,10 +40,34 @@ const tagGlyph:Record<EvidenceTag,string>={general:'·',lead:'○',killed_lead:'
 const tagColor=(tag:EvidenceTag)=>tag==='killed_lead'?c.red:tag==='finding'?c.green:tag==='lead'?c.gold:c.ink
 const scopeInput=(scope?:Partial<ScopeInput>)=>Object.fromEntries(Object.entries(emptyScope).map(([key,value])=>[key,scope?.[key as keyof ScopeInput]??value])) as ScopeInput
 type View=TabName|'Agents'|'Investigation'
+/** A glyph per record type, so a long journal can be skimmed by shape rather than read. */
+/** One short word per kind, singular and plural, for the legend above the journal where the full labels do not fit. */
+const journalShort=(type:JournalType,count:number)=>{
+  const words:Record<JournalType,[string,string]>={application_profile:['profile','profiles'],observation:['observation','observations'],
+    anomaly:['anomaly','anomalies'],opportunity:['opportunity','opportunities'],hypothesis:['hypothesis','hypotheses'],
+    experiment:['experiment','experiments'],checkpoint:['checkpoint','checkpoints'],review:['review','reviews'],proof_gap:['proof gap','proof gaps']}
+  const pair=words[type];return pair?pair[count===1?0:1]:type
+}
+const journalGlyph=(type:JournalType)=>({application_profile:'▣',observation:'·',anomaly:'?',opportunity:'+',hypothesis:'△',experiment:'→',checkpoint:'■',review:'⟲',proof_gap:'◇'})[type]??'·'
+/** How long ago, in the roughest terms that are still useful. */
+const ago=(at:string)=>{const ms=Date.now()-Date.parse(at);if(!Number.isFinite(ms))return ''
+  const minutes=Math.round(ms/60_000);if(minutes<1)return 'just now';if(minutes<60)return minutes+'m ago'
+  const hours=Math.round(minutes/60);if(hours<36)return hours+'h ago';return Math.round(hours/24)+'d ago'}
+/** The day a record was written, as a heading: Today, Yesterday, or a plain date. */
+const dayLabel=(at:string)=>{const when=new Date(at);if(Number.isNaN(when.getTime()))return 'Undated'
+  const midnight=new Date();midnight.setHours(0,0,0,0)
+  const days=Math.floor((midnight.getTime()-new Date(when).setHours(0,0,0,0))/86_400_000)
+  if(days<=0)return 'Today';if(days===1)return 'Yesterday'
+  return when.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'})}
+/** Clock time only, since the day is already the heading above it. */
+const clockTime=(at:string)=>{const when=new Date(at);return Number.isNaN(when.getTime())?''
+  :String(when.getHours()).padStart(2,'0')+':'+String(when.getMinutes()).padStart(2,'0')}
 const wrap=(text:string,width:number)=>{const result:string[]=[];for(const line of text.split('\n')){let rest=clean(line);while(rest.length>width){let cut=rest.lastIndexOf(' ',width);if(cut<width/2)cut=width;result.push(rest.slice(0,cut));rest=rest.slice(cut).trimStart()}result.push(rest)}return result}
 
 export async function runTui(rpc:RpcClient) {
   if(!process.stdin.isTTY||!process.stdout.isTTY)throw new Error('Open Kraflr in an interactive terminal, or use `kraflr status`.')
+  // Read once; a failure here is never a reason not to open the workspace.
+  const kraflrVersion=await packageVersion(dirname(dirname(fileURLToPath(import.meta.url)))).catch(()=>'')
   let panels:Panel[]=[],panel:PanelDetail|undefined,sessions:AgentTerminalInfo[]=[],runs:any[]=[],evidence:any,investigation:any
   let selectedPanel='',view:View='Investigation',listIndex=0,paneIndex=0,busy=0,notice='',noticeTone:Tone='info',noticeUntil=0,menu:Menu|undefined,form:Form|undefined
   let hits:Hit[]=[],ended=false,dirty=true,drawing=false,refreshing=false,evidenceOffset=0
@@ -47,6 +79,8 @@ export async function runTui(rpc:RpcClient) {
   const toldAboutStop=new Set<string>()
   // The selected panel's totals per category, for the sidebar and to announce a new Finding.
   let counts:Record<EvidenceTag,number>|undefined
+  // The investigation's stage and its research journal, for the header and the Journal tab.
+  let stage:StageState|undefined,journal:JournalPage|undefined,journalOffset=0
   // OpenCode sends no prompt hook, so a line the researcher submitted in its pane is remembered here.
   const typedPrompt=new Set<string>(),typedLine=new Map<string,string>()
   const decoder=new InputDecoder()
@@ -93,12 +127,15 @@ export async function runTui(rpc:RpcClient) {
     if(selectedPanel){const id=selectedPanel
       // Findings is the unified tab: fetch every non-general tag together. Other views do not need an evidence list.
       const evidenceUrl=view==='Findings'?`/api/panels/${id}/evidence?offset=${evidenceOffset}`:undefined
-      const details=await Promise.allSettled([api<PanelDetail>(`/api/panels/${id}`),api<any[]>(`/api/panels/${id}/research-runs`),evidenceUrl?api(evidenceUrl):Promise.resolve(undefined)])
+      const details=await Promise.allSettled([api<PanelDetail>(`/api/panels/${id}`),api<any[]>(`/api/panels/${id}/research-runs`),evidenceUrl?api(evidenceUrl):Promise.resolve(undefined),
+        rpc.call('stage',{panel:id}),view==='Journal'?rpc.call('journal',{panel:id,offset:journalOffset}):Promise.resolve(undefined)])
       if(id===selectedPanel){if(details[0].status==='fulfilled')panel=details[0].value;if(details[1].status==='fulfilled')runs=details[1].value
         if(details[2].status==='fulfilled'&&details[2].value){const page=details[2].value as {leads:any[];more:boolean;counts?:Record<EvidenceTag,number>}
           const latest=page.counts
           if(latest){if(counts&&latest.finding>counts.finding)alert('A new Finding was saved. Open Findings to review it.','pass');counts=latest}
-          if(view==='Findings')evidence={...page,leads:page.leads.filter((lead)=>lead.tag!=='general')}}}
+          if(view==='Findings')evidence={...page,leads:page.leads.filter((lead)=>lead.tag!=='general')}}
+        if(details[3].status==='fulfilled')stage=details[3].value as StageState
+        if(details[4].status==='fulfilled'&&details[4].value)journal=details[4].value as JournalPage}
     }
     for(const session of sessions.filter(item=>item.state==='running'))if(!screens.has(session.id)){
       const screen=new PaneScreen(80,24,text=>{if(screens.get(session.id)?.owned)sendNative(session,text,true)})
@@ -239,12 +276,23 @@ export async function runTui(rpc:RpcClient) {
       await api(`/api/panels/${selectedPanel}/evidence/${encodeURIComponent(lead.id)}`,'PUT',{expectedVersion:lead.reviews[0]?.version??0,status:tag==='lead'?'open':'closed',tag,note:values[0]!.trim(),nextAction:''});form=undefined;await refresh();alert(done)
     })
     const agentRuledOut=lead.tag==='killed_lead'&&Boolean(lead.reviews[0]?.note.startsWith(agentKilled))
-    const hint=lead.tag==='finding'?(confirmed?'An agent confirmed this itself. Check its proof below; if it does not hold up, move it back to Leads.':''):lead.tag==='lead'?'An agent moves this to Findings once it has proven it. You can also accept it with your own evidence, challenge it, or rule it out.':agentRuledOut?'An agent ruled this out itself. Check what it tested below; if that does not hold up, reopen it.':''
+    // An agent has asked to close this lead and written the checkpoint behind it. The lead is still open; the decision is the researcher's.
+    const pending=closureRequest(lead,lead.reviews)
+    const hint=pending?'An agent has asked to close this lead and recorded what it tried. Read its account below, then approve the closure or send it back with what you want done. The lead stays open until you decide.'
+      :lead.tag==='finding'?(confirmed?'An agent confirmed this itself. Check its proof below; if it does not hold up, move it back to Leads.':''):lead.tag==='lead'?'An agent moves this to Findings once it has proven it. You can also accept it with your own evidence, challenge it, or rule it out.':agentRuledOut?'An agent ruled this out itself. Check what it tested below; if that does not hold up, reopen it.':''
+    const decide=(decision:'approve'|'reject')=>fields(decision==='approve'?'Approve this closure':'Send this lead back',
+      [{label:decision==='approve'?'Anything to add (optional)':'What do you want done before it can be closed?',value:''}],async values=>{
+        if(decision==='reject'&&!values[0]!.trim())throw new Error('Say what you want done, so the agent has something to act on.')
+        await rpc.call('closure',{panel:selectedPanel,leadId:lead.id,decision,note:values[0]!.trim()})
+        form=undefined;menu=undefined;await refresh()
+        alert(decision==='approve'?'Closed, with the agent’s account kept on it.':'Sent back; the lead stays open with your instruction on it.',decision==='approve'?'info':'progress')
+      })
     const severityLabel=lead.tag==='finding'?' · Severity: '+(severity?severityLabels[severity]:'not set'):''
     // Plain English on top (what might be wrong for a non-expert reader), a divider, then the technical write-up.
     const plain=(lead.plainExplanation??'').trim(),divider='─'.repeat(10)+' Technical '+'─'.repeat(10)
     const body=plain?[plain,'',divider,'',lead.explanation]:[lead.explanation]
     show(lead.title,[`${tagGlyph[lead.tag]} ${tagLabels[lead.tag]}${severityLabel}`,`Source: ${lead.path}:${lead.startLine}–${lead.endLine}`,'',...body,...(lead.reviews[0]?.note?['','Latest note: '+lead.reviews[0].note]:[]),...(hint?['',hint]:[])],[
+      ...(pending?[{label:'Approve the closure',run:()=>decide('approve')},{label:'Send it back with what you want done',run:()=>decide('reject')}]:[]),
       ...(lead.tag==='lead'?[{label:'Verify',run:()=>verifyLead(lead)},{label:'Accept as a Finding',run:()=>fields('Accept this Finding',[{label:'Evidence, and how it was confirmed',value:''},{label:'Severity',value:severityLabels.medium,options:severities.map(item=>severityLabels[item])}],async values=>{
         if(!values[0]!.trim())throw new Error('Record the evidence and how it was confirmed.')
         const picked=severities.find(item=>severityLabels[item]===values[1]) as Severity|undefined
@@ -256,6 +304,96 @@ export async function runTui(rpc:RpcClient) {
         {label:'Not valid · move back to Leads',run:()=>review('lead','Move back to Leads','Why is this not a Finding?','Moved back to Leads with your reason; only you can accept it again.')}]:[]),
       ...(lead.tag==='killed_lead'?[{label:'Reopen · move back to Leads',run:()=>review('lead','Reopen this lead','Why reopen it?','Moved back to Leads with your reason; only you can accept or rule it out now.')}]:[]),
     ])
+  }
+  /**
+   * Where the investigation stands. Moving back is ordinary; the endings are the researcher's alone, and Kraflr asks for a
+   * checkpoint behind one so an investigation is never quietly declared finished.
+   */
+  const stageForm=()=>fields('Set the stage',[
+    {label:'Stage',value:stage?stageLabels[stage.current.stage]:stageLabels.SCOPE,options:stages.map(name=>stageLabels[name])},
+    {label:'Why (kept with the record)',value:''}],async values=>{
+      const picked=stages.find(name=>stageLabels[name]===values[0])
+      if(!picked)throw new Error('Pick a stage.')
+      if(!values[1]!.trim())throw new Error('Say why; it is what makes the stage history readable later.')
+      await rpc.call('stage',{panel:selectedPanel,stage:picked,reason:values[1]!.trim()})
+      form=undefined;await refresh();alert(`Stage is now ${stageLabels[picked]}.`)
+    })
+  /** The ceiling on how far agents may go to prove something. The saved access mode can only lower it, never raise it. */
+  const proofForm=()=>fields('Set the proof level',[
+    {label:'Agents may go as far as',value:proofLevelLabels[(panel?.proofLevel??1) as 0|1|2],options:proofLevels.map(level=>proofLevelLabels[level])}],async values=>{
+      const picked=proofLevels.find(level=>proofLevelLabels[level]===values[0])
+      if(picked===undefined)throw new Error('Pick a proof level.')
+      const result=await rpc.call('proof-level',{panel:selectedPanel,level:picked})
+      form=undefined;await refresh()
+      alert(result.effective===picked?`Agents may now go as far as ${proofLevelLabels[picked]}.`
+        :`Saved, but the scope's access mode holds this investigation at ${result.meaning}. Change the access mode in Scope to go further.`,result.effective===picked?'info':'progress')
+    })
+  /** Research notes written outside Kraflr, read in as records. Each section is validated exactly as a typed record would be. */
+  const importForm=()=>fields('Import research notes',[{label:'Path to a Markdown file',value:''}],async values=>{
+    const path=values[0]!.trim()
+    if(!path)throw new Error('Give the path to a Markdown file.')
+    const text=await readFile(isAbsolute(path)?path:join(process.cwd(),path),'utf8').catch(()=>{throw new Error('Could not read that file.')})
+    const result=await rpc.call('import-journal',{panel:selectedPanel,text})
+    form=undefined;await refresh()
+    show('Imported research notes',[`${result.imported} record(s) saved.`,
+      ...(result.ids?.length?['',...result.ids]:[]),
+      ...(result.problems?.length?['','Not imported:',...result.problems]:[]),
+      '','Each section needs a heading naming the record type ("## Anomaly", "## Application profile") and `- field: value` lines beneath it. A repeated field adds a line.'])
+  })
+  /** Which models the researcher is willing to have work on this target. A warning on the pane, never a block: see the text below. */
+  const modelListForm=()=>void action(async()=>{
+    const current=await rpc.call('model-allow-list',{panel:selectedPanel})
+    fields('Models allowed on this panel',[{label:'Models, comma separated (blank allows any)',value:(current.models??[]).join(', ')}],async values=>{
+      const result=await rpc.call('model-allow-list',{panel:selectedPanel,models:values[0]!.split(',').map(item=>item.trim()).filter(Boolean)})
+      form=undefined;await refresh()
+      alert(result.models.length?`Allowed on this panel: ${result.models.join(', ')}. A session on anything else is marked, not stopped.`:'Any model may work on this panel.')
+    })
+  })
+  /** The compiled state, as the agents receive it. Useful for reading it yourself, or pasting it into a model outside Kraflr. */
+  const packView=async()=>{const result=await rpc.call('pack',{panel:selectedPanel});show('Compiled investigation state',String(result.markdown).split('\n'))}
+  /** Every time a model declined authorized work, and what it cost. Kraflr records these; it never works around one. */
+  const refusalView=async()=>{
+    const result=await rpc.call('model-events',{offset:0}) as {events:ModelEvent[];more:boolean;rates:RefusalRate[]}
+    const lines=result.events.length?result.events.map(event=>`${event.at.slice(0,16).replace('T',' ')} · ${refusalOutcomeLabels[event.outcome]} · ${event.model||'model not recorded'}${event.provider?' ('+event.provider+')':''}${event.task?`\n    ${event.task}`:''}${event.detail?`\n    ${event.detail}`:''}`)
+      :['Nothing recorded. Agents log one with `kraflr agent refusal --outcome … --task "…"`, and you can add one here.']
+    const rates=result.rates.filter(day=>day.rate!==null).slice(0,7).map(day=>`${day.date}: ${day.events} event(s) across ${day.sessions} session(s)`)
+    show('Refusal log',[...(rates.length?['Recent days',...rates,'']:[]),...lines,'',
+      'Kraflr records refusals so you can choose a different model or a different route. It does not and will not rewrite a prompt to get around one.'])
+  }
+  /** The coverage ledger: what was assessed, not only what was found — so "reviewed and cleared" reads apart from "nobody looked." */
+  const coverageView=async()=>{
+    const result=await rpc.call('coverage',{panel:selectedPanel}) as {rows:CoverageRow[];counts:Record<CoverageOutcome,number>}
+    if(!result.rows.length){show('Coverage ledger',['No coverage recorded for this scope yet.','',
+      'Agents record what they assess with `kraflr agent coverage --surface "…" --risk "…" --outcome ruled_out|proof_gap|needs_follow_up|confirmed|not_applicable`.','',
+      'The ledger lets the record say what was reviewed and cleared, not only what was found.']);return}
+    const open=openCoverageOutcomes.reduce((total,kind)=>total+(result.counts[kind]??0),0)
+    const lines:string[]=[coverageSummaryLine(result.counts)||'',open?`${open} still open — resolve or carry forward, do not drop.`:'All recorded surfaces are resolved.','']
+    for(const outcome of coverageOutcomes){
+      const rows=result.rows.filter(row=>row.outcome===outcome)
+      if(!rows.length)continue
+      lines.push(`${coverageOutcomeLabels[outcome]} (${rows.length})`)
+      for(const row of rows)lines.push(`  ${row.surface} · ${row.riskArea}${row.evidence?`\n    ${row.evidence.replace(/\s+/g,' ').slice(0,300)}`:''}`)
+      lines.push('')
+    }
+    show('Coverage ledger',lines)
+  }
+  /** One research record in full, with every field as the agent wrote it and the history behind it if it was revised. */
+  function showJournalRecord(record:JournalRecord){
+    const lines:string[]=[`${journalGlyph(record.type)} ${journalLabels[record.type]} · ${record.id}`,
+      `Recorded by ${record.agentLabel}${record.model?` (${record.model}${record.provider?', '+record.provider:''})`:''} · ${ago(record.createdAt)} · ${record.createdAt} · scope revision ${record.scopeVersion}`]
+    if(record.supersedes)lines.push(`Revises ${record.supersedes}, which is kept.`)
+    lines.push('')
+    for(const[field,value]of Object.entries(record.payload as Record<string,unknown>)){
+      if(value===undefined||value===''||(Array.isArray(value)&&!value.length))continue
+      const label=field.replace(/([A-Z])/g,' $1').replace(/^./,first=>first.toUpperCase())
+      if(Array.isArray(value)){
+        lines.push(`${label}:`)
+        for(const item of value)lines.push('  - '+(typeof item==='object'&&item?`${(item as {text:string}).text}${(item as {kind?:string}).kind?` [${(item as {kind:string}).kind}]`:''}${(item as {source?:string}).source?` — ${(item as {source:string}).source}`:''}`:String(item)))
+      }
+      else lines.push(`${label}: ${String(value)}`)
+      lines.push('')
+    }
+    show(journalSummary(record).slice(0,70)||journalLabels[record.type],lines)
   }
   /**
    * A nudge for a lead an agent has not got round to checking: it sends "verify this lead" and nothing else. How the agent checks it is its own
@@ -313,22 +451,6 @@ export async function runTui(rpc:RpcClient) {
     })
   }
   /** Live reachability check for the researcher's Chrome CDP endpoint. */
-  async function browserStatusView(){
-    const status=await rpc.call('browser-status',{})
-    const browser=!status.configured?'Browser: not configured. Open your Chrome (or Edge / Brave) with --remote-debugging-port=9222 and save that URL in "Set browser CDP URL".'
-      :status.connected?`Browser: connected at ${status.url} — ${status.tabs} open tab(s).`
-      :`Browser: configured at ${status.url} but not reachable — ${status.reason}.`
-    show('Browser bridge',['Agents reuse the researcher\'s own signed-in Chrome through the Chrome DevTools Protocol. Only tabs whose URL matches the panel\'s authorized targets are exposed to any agent; fetches to anything outside scope are refused before they reach the browser.','',browser])
-  }
-  /** Save the browser CDP endpoint, like Set Burp MCP URL. */
-  async function setBrowserUrl(){
-    const current=await rpc.call('browser-url',{})
-    fields(current.fromEnv?'Set browser CDP URL (KRAFLR_BROWSER_CDP_URL is overriding this)':'Set browser CDP URL',[{label:'Chrome DevTools endpoint (blank to clear; e.g. http://127.0.0.1:9222)',value:current.fromEnv?'':current.url}],async values=>{
-      const saved=await rpc.call('set-browser-url',{url:values[0]!.trim()})
-      form=undefined
-      alert(saved.url?'Saved. Agents use '+saved.url+' from their next browser call.':'Cleared. Agents no longer have browser access.','pass')
-    })
-  }
   function killLead(){const item=evidence?.leads?.[listIndex];if(!item||item.tag!=='lead')return;fields('Kill this lead',[{label:'Why is this ruled out?',value:''}],async values=>{
     const lead=await api<EvidenceLead>(`/api/panels/${selectedPanel}/evidence/${encodeURIComponent(item.id)}`)
     await api(`/api/panels/${selectedPanel}/evidence/${encodeURIComponent(item.id)}`,'PUT',{expectedVersion:lead.reviews[0]?.version??0,status:'closed',tag:'killed_lead',note:values[0],nextAction:''});form=undefined;await refresh();alert('Lead closed with its reason; history retained.')
@@ -395,7 +517,6 @@ export async function runTui(rpc:RpcClient) {
   function toolsMenu(){show('Research tools',['Shared by every agent in this panel.'],[
     ...(parent()?[{label:'Kickoff prompt for this scope',run:()=>chooseHuntDepth()}]:[]),
     {label:'Attack-surface map',run:()=>action(mapView)},{label:'Tool gateway status (Semgrep, Burp)',run:()=>action(gatewayStatusView)},{label:'Set Burp MCP URL',run:()=>action(setBurpUrl)},
-    {label:'Browser bridge status',run:()=>action(browserStatusView)},{label:'Set browser CDP URL',run:()=>action(setBrowserUrl)},
   ])}
   /** Live panes that print a provider limit without any hook reporting it are treated as stopped too, so the pop-up and the red marker do not depend on the CLI's own signalling. */
   function noteScreenLimits(){for(const agent of sessions){if(agent.state!=='running'||agent.stoppage||agent.kind==='opencode')continue;const line=visibleLimit(screenLines(agent));if(line)agent.stoppage={kind:'limit',reason:`${agentDetails[agent.kind].name} shows: ${line}`,at:'screen:'+line}}}
@@ -485,6 +606,16 @@ export async function runTui(rpc:RpcClient) {
       if(event.name==='enter')invoke(menu.choices[menu.selected])
       return
     }
+    // The function keys are the ones printed beside the controls they run, and nothing else. They work from the workspace,
+    // never from inside an agent pane: a focused pane takes its own keystrokes before this handler ever sees them.
+    if(event.name==='f1'){enterCopyMode();return}
+    if(event.name==='f2'){help();return}
+    if(event.name==='f3'){finish();return}
+    if(view==='Investigation'){
+      if(event.name==='f5'){scopeForm();return}
+      if(event.name==='f6'){panelChooser();return}
+      if(event.name==='f7'){void action(attention);return}
+    }
     if(['tab','right','down','backtab','left','up'].includes(event.name)&&hits.length){focus=(focus+(['backtab','left','up'].includes(event.name)?hits.length-1:1)+hits.length)%hits.length;return}
     if(event.name==='enter'&&focus>=0)hits[focus]?.action()
     // Letter keys and custom control chords are deliberately not application commands.
@@ -526,15 +657,33 @@ export async function runTui(rpc:RpcClient) {
   function render(){if(ended||!dirty||drawing||process.stdout.writableLength>512_000)return;drawing=true;dirty=false
     const width=Math.max(1,process.stdout.columns||100),height=Math.max(1,process.stdout.rows||30),frame=new Frame(width,height);hits=[];regions=[];let cursor=''
     const hit=(r:Rect,fn:()=>void)=>{const index=hits.length;hits.push({...r,action:fn});return index===focus&&!nativeInput&&!menu&&!form}
+    let headerRight=width
     // Buttons are chips on a lighter background and tabs are plain text with a marker; neither needs brackets to read as clickable.
     const button=(x:number,y:number,label:string,fn:()=>void,primary=false,max=width-x)=>{const text=` ${label} `,w=Math.min(text.length,max),selected=hit({x,y,w,h:1},fn);frame.text(x,y,text,w,selected?'\x1b[7m'+c.accent:c.chip+(primary?c.bold+c.accent:c.ink));return w+1}
     const tab=(x:number,y:number,label:string,fn:()=>void,current:boolean,max:number)=>{const selected=hit({x,y,w:max,h:1},fn);frame.text(x,y,(current?'▎ ':'  ')+label,max,selected?c.chip+c.ink:current?c.bold+c.accent:c.ink)}
     // Left strip holds the workspace tabs; the right strip shows the live agents in the selected panel.
     // The right strip only appears on wider terminals so narrow sessions keep as much room as possible for the center.
-    const active=sessions.filter(item=>item.state==='running'),side=width>=110?23:width>=75?20:0
+    // Investigation is the one full-width screen: its three columns already carry the agents and spaces the sidebar lists,
+    // and the sidebar's other tabs only mean anything once a panel is open.
+    const active=sessions.filter(item=>item.state==='running'),side=view==='Investigation'?0:width>=110?23:width>=75?20:0
     const rightSide=selectedPanel&&view!=='Investigation'&&side&&width>=100?28:0
-    if(width>=85)button(width-26,0,'Select',enterCopyMode)
-    button(width-17,0,'Help',help);button(width-10,0,'Detach',finish)
+    if(view==='Investigation'){
+      // One bar: the wordmark and where you are on the left, the workspace in four numbers in the middle, and the controls
+      // that are always available on the right, each naming the key that runs it.
+      frame.text(1,0,'KRAFLR',Math.max(0,Math.min(6,width-1)),c.bold+c.accent)
+      if(width>=26)frame.text(8,0,'• INVESTIGATION',Math.max(0,width-9),c.bold+c.ink)
+      // Right-aligned, widest first, each dropped when the bar runs out of room rather than squeezed.
+      let right=width-1
+      const place=(label:string,fn:()=>void,need:number)=>{const w=label.length+2;if(right-w<need)return;right-=w+1;button(right+1,0,label,fn)}
+      place('[F3] Detach',finish,30)
+      place('[F2] Help',help,30)
+      place('[F1] Select',enterCopyMode,40)
+      headerRight=right
+    }
+    else{
+      if(width>=85)button(width-26,0,'Select',enterCopyMode)
+      button(width-17,0,'Help',help);button(width-10,0,'Detach',finish)
+    }
     if(side){
       const divider=height-9
       for(let y=1;y<height-1;y++)frame.text(side-1,y,'│',1,c.border)
@@ -551,9 +700,9 @@ export async function runTui(rpc:RpcClient) {
       frame.text(0,divider,'─'.repeat(side-1)+'┤',side,c.border)
       frame.text(1,divider+1,selectedPanel?'PANEL WORKSPACE':'OPEN A RESEARCH SPACE',side-2,c.muted)
       if(selectedPanel){const findingsTotal=(counts?.lead??0)+(counts?.killed_lead??0)+(counts?.finding??0)
-        const total:Partial<Record<TabName,number>>={Findings:findingsTotal||undefined}
+        const total:Partial<Record<TabName,number>>={Findings:findingsTotal||undefined,Journal:journal?.counts.total||undefined}
         // Clicking an active tab toggles it off: the center returns to the agent panes, which is the default when no tab is selected.
-        tabs.forEach((name,index)=>{const active=view===name;tab(0,divider+2+index,total[name]?`${name} (${total[name]})`:name,()=>{view=active?'Agents':name;listIndex=0;evidenceOffset=0;evidence=undefined
+        tabs.forEach((name,index)=>{const active=view===name;tab(0,divider+2+index,total[name]?`${name} (${total[name]})`:name,()=>{view=active?'Agents':name;listIndex=0;evidenceOffset=0;evidence=undefined;journalOffset=0
           // Skills list reads live each time the tab opens so a new .md file in <dataDir>/skills appears without a restart.
           if(view==='Skills')void action(async()=>{const loaded=await rpc.call('skills',{});skills=loaded.skills??[]})
           void refresh();mark()},active,side-1)})}
@@ -572,19 +721,22 @@ export async function runTui(rpc:RpcClient) {
         frame.text(rx+2,y,activityGlyph(state),1,tone)
         frame.text(rx+4,y,`${agent.label} / ${agent.parent?'Parent':'Child'}`,labelMax,selected?c.chip+c.ink:isFocused?c.bold+c.accent:c.ink)
         if(attention){const cx=rx+rightSide-attention.length-1;frame.text(cx,y,attention,attention.length,c.bold+c.red+c.chip)}
-        const reason=agent.stoppage?agent.stoppage.reason:attention?(state==='approval'?'Review in this pane':'Answer in this pane'):agent.readinessReason??`${activityLabels[state]} · ${agentDetails[agent.kind].name}`
-        frame.text(rx+4,y+1,reason,rightSide-5,agent.stoppage||state==='limit'||state==='stopped'||attention?c.red:c.muted)})
+        // A session that has never read the saved state is working from the conversation alone. Worth saying, never worth blocking.
+        const reason=agent.stoppage?agent.stoppage.reason:attention?(state==='approval'?'Review in this pane':'Answer in this pane'):agent.methodWarning?'Has not read the saved state':agent.readinessReason??`${activityLabels[state]} · ${agentDetails[agent.kind].name}`
+        frame.text(rx+4,y+1,reason,rightSide-5,agent.stoppage||state==='limit'||state==='stopped'||attention?c.red:agent.methodWarning?c.gold:c.muted)})
     }
     const centered=(y:number,text:string,color=c.ink)=>{const label=clean(text).slice(0,area.w-2);frame.text(area.x+Math.max(0,Math.floor((area.w-label.length)/2)),y,label,area.w,color)}
-    centered(1,view==='Investigation'?'INVESTIGATION':(panel?.name??panels.find(item=>item.id===selectedPanel)?.name??'Research space').toUpperCase(),c.bold+c.ink)
+    if(view!=='Investigation')centered(1,(panel?.name??panels.find(item=>item.id===selectedPanel)?.name??'Research space').toUpperCase(),c.bold+c.ink)
     const localAgents=active.filter(item=>item.panelId===selectedPanel).length
-    centered(2,`${active.length}/4 Agents active${view==='Investigation'?`  ·  ${panels.length} research spaces`:`  ·  ${localAgents} in this panel  ·  ${view}`}`,c.muted)
+    // The stage and proof level ride in the header, because they decide what the agents are allowed to do next.
+    const stageChip=view!=='Investigation'&&stage?`  ·  ${stageLabels[stage.current.stage]}  ·  ${proofLevelLabels[(panel?.proofLevel??1) as 0|1|2]}`:''
+    if(view!=='Investigation')centered(2,`${active.length}/4 Agents active  ·  ${localAgents} in this panel  ·  ${view}${stageChip}`,c.muted)
     let x=area.x
     const workflow=runs.find(run=>run.status==='running'&&run.purpose!=='collaboration')
     if(view==='Agents'&&workflow)centered(3,`${orbit()} Team / ${workflow.phase}`,c.gold)
     x=area.x
     const tool=(label:string,fn:()=>void,primary=false)=>{if(x+label.length+3<=width)x+=button(x,4,label,fn,primary)}
-    if(view==='Investigation'){tool('New research panel',()=>scopeForm(),true);tool('Research spaces',panelChooser);tool('Approvals',()=>void action(attention))}
+    if(view==='Investigation'){/* its action row is drawn below the wordmark, where the screen's own layout puts it */}
     else if(view==='Agents'){
       // What needs you comes first; controls that are always there follow a divider; leaving the pane sits at the right edge.
       const waiting=new Set([...requests.filter(item=>item.permissions.length||item.question).map(item=>item.terminalId),...active.filter(agent=>['approval','question'].includes(agentState(agent))).map(agent=>agent.id)]).size
@@ -597,44 +749,126 @@ export async function runTui(rpc:RpcClient) {
     }
     else if(view==='Scope'){tool('Edit scope',()=>scopeForm(true),true);if(panel?.type!=='web')tool('Review repository',()=>void action(repositorySuggestion));tool('Attack-surface map',()=>void action(mapView))}
     else if(view==='Findings'){const current=evidence?.leads?.[listIndex];if(current&&current.tag==='lead')tool('Rule out selected lead',killLead);tool('Export report',()=>void action(exportFindingsReport));if(evidenceOffset)tool('Previous',()=>{evidenceOffset=Math.max(0,evidenceOffset-25);listIndex=0;void refresh()});if(evidence?.more)tool('Next',()=>{evidenceOffset+=25;listIndex=0;void refresh()})}
+    else if(view==='Journal'){tool('Set stage',stageForm,true);tool('Set proof level',proofForm);tool('Compiled state',()=>void action(packView));tool('Coverage',()=>void action(coverageView));tool('Refusal log',()=>void action(refusalView));tool('Import notes',importForm);tool('Models allowed',modelListForm)
+      if(journalOffset)tool('Previous',()=>{journalOffset=Math.max(0,journalOffset-25);listIndex=0;void refresh()})
+      if(journal?.more)tool('Next',()=>{journalOffset+=25;listIndex=0;void refresh()})}
     if(width<75||height<25){frame.text(2,9,'Resize to at least 75 × 25 for the workspace.',width-4,c.gold)}
     else if(view==='Investigation'){
-      // Rebuilt investigation: centred ASCII, dividers, workspace stats, then the live agents and research spaces split into named sections.
+      // The workspace screen: identity, the controls that are always available, then three sections — who is working, what
+      // needs you, and where the research lives. Each section draws itself into whatever box the layout gives it, so the
+      // same code serves three columns on a wide terminal, two on a medium one and a single stack on a narrow one.
+      const totals=(investigation?.counts??[]).reduce((acc:{open:number;findings:number},item:any)=>
+        ({open:acc.open+Math.max(0,item.total-item.closed-item.findings),findings:acc.findings+(item.findings??0)}),{open:0,findings:0})
+      const stale=(investigation?.stale??[]) as {panelId:string;panelName:string;days:number;text:string}[]
+      const numbers=`${active.length}/4 Agents active  │  ${panels.length} research space${panels.length===1?'':'s'}  │  ${totals.open} lead${totals.open===1?'':'s'}  │  ${totals.findings} finding${totals.findings===1?'':'s'}`
+      const barRoom=headerRight-26>numbers.length
+      if(barRoom)frame.text(26+Math.max(0,Math.floor((headerRight-26-numbers.length)/2)),0,numbers,headerRight-26,c.muted)
+      frame.text(0,1,'─'.repeat(width),width,c.border)
+
+      // Identity. The wordmark is dropped first when the terminal is short, the tagline second.
       const logoWidth=kraflrAscii[0]!.length
-      const logoX=area.x+Math.max(0,Math.floor((area.w-logoWidth)/2))
-      kraflrAscii.forEach((line,index)=>frame.text(logoX,area.y+index,line,logoWidth,c.bold+c.accent))
-      let y=area.y+kraflrAscii.length+1
-      const tagline='FOLLOW THE EVIDENCE · KEEP THE THREAD'
-      frame.text(area.x+Math.max(0,Math.floor((area.w-tagline.length)/2)),y++,tagline,area.w,c.muted)
-      y++
-      // Full-width dashed divider, plus named section headers that break the long centre column into readable chunks.
-      const dashLine=()=>'─'.repeat(Math.max(10,area.w-4))
-      const sectionHeader=(title:string,row:number)=>{if(row>=height-3)return;const dashes=Math.max(4,Math.floor((area.w-title.length-4)/2));frame.text(area.x,row,'─'.repeat(dashes)+'  '+title+'  '+'─'.repeat(Math.max(4,area.w-dashes-title.length-4)),area.w,c.border);frame.text(area.x+dashes+2,row,title,title.length,c.bold+c.accent)}
-      frame.text(area.x+2,y++,dashLine(),area.w-4,c.border)
-      // Workspace stats: how many agents are live, how many spaces exist, open leads and accepted Findings across the whole workspace.
-      const totals=(investigation?.counts??[]).reduce((acc:{open:number;findings:number;killed:number},item:any)=>({open:acc.open+Math.max(0,item.total-item.closed-item.findings),findings:acc.findings+(item.findings??0),killed:acc.killed+(item.closed??0)}),{open:0,findings:0,killed:0})
-      const statsText=`${active.length}/4 agents active  ·  ${panels.length} research space${panels.length===1?'':'s'}  ·  ${totals.open} open lead${totals.open===1?'':'s'}  ·  ${totals.findings} confirmed finding${totals.findings===1?'':'s'}`
-      frame.text(area.x+Math.max(0,Math.floor((area.w-statsText.length)/2)),y++,statsText,area.w,c.bold+c.ink)
-      frame.text(area.x+2,y++,dashLine(),area.w-4,c.border)
-      y++
-      sectionHeader('LIVE AGENTS',y++);y++
-      if(!active.length){frame.text(area.x,y++,'  Your workspace is quiet. Open a research space to start an agent.',area.w,c.muted);y++}
-      else for(const agent of active){if(y+2>=height-3)break
-        const state=agentState(agent),selected=hit({x:area.x,y,w:area.w,h:2},()=>focusAgent(agent))
-        frame.text(area.x+2,y,activityGlyph(state),1,toneColor[activityTone[state]])
-        frame.text(area.x+4,y,`${agent.label}  /  ${agent.kind}  /  ${activityLabels[state]}`,area.w-4,selected?c.chip+c.ink:c.ink)
-        frame.text(area.x+4,y+1,agent.stoppage?agent.stoppage.reason:panels.find(item=>item.id===agent.panelId)?.name??'',area.w-4,agent.stoppage?c.red:c.muted)
-        y+=3
+      let y=2
+      if(height>=28&&width>=logoWidth+4){
+        y++
+        kraflrAscii.forEach((line,index)=>frame.text(Math.max(0,Math.floor((width-logoWidth)/2)),y+index,line,logoWidth,c.bold+c.accent))
+        y+=kraflrAscii.length
       }
-      if(y<height-5){y++;sectionHeader('RESEARCH SPACES',y++);y++
-        if(!panels.length)frame.text(area.x,y++,'  No research spaces yet — select New research panel to begin.',area.w,c.muted)
-        else for(const item of investigation?.counts??[]){if(y>=height-3)break
-          const id=item.panelId,name=panels.find(p=>p.id===id)?.name??'Research'
-          const open=Math.max(0,item.total-item.closed-item.findings),findings=item.findings??0
-          const current=id===selectedPanel,selected=hit({x:area.x,y,w:area.w,h:1},()=>select(id))
-          frame.text(area.x+2,y,current?'◆':'○',1,current?c.accent:c.muted)
-          frame.text(area.x+4,y++,`${name}  ·  ${open} open · ${findings} finding${findings===1?'':'s'}`,area.w-4,selected?c.chip+c.ink:current?c.bold+c.ink:c.ink)
+      if(height>=26){
+        const tagline='FOLLOW THE EVIDENCE · KEEP THE THREAD'
+        frame.text(Math.max(0,Math.floor((width-tagline.length)/2)),y++,tagline,width,c.muted)
+      }
+      // When the top bar had no room for the numbers, they go here instead, where there always is.
+      if(!barRoom&&numbers.length<=width-2)frame.text(Math.max(0,Math.floor((width-numbers.length)/2)),y++,numbers,width,c.muted)
+      y++
+
+      // The three controls, named by the keys that run them, on their own band between two rules.
+      frame.text(0,y++,'─'.repeat(width),width,c.border)
+      let bx=2
+      const control=(label:string,fn:()=>void,primary=false)=>{if(bx+label.length+3<=width)bx+=button(bx,y,label,fn,primary)+1}
+      control(width>=70?'[F5] New research panel':'New panel',()=>scopeForm(),true)
+      control(width>=70?'[F6] Research spaces':'Spaces',panelChooser)
+      control(width>=70?'[F7] Approvals':'Approvals',()=>void action(attention))
+      y++
+      frame.text(0,y++,'─'.repeat(width),width,c.border)
+
+      type Box={x:number;w:number;y:number;bottom:number}
+      const top=y+1,floor=height-2
+
+      /** Who is working, and the one control that starts another. */
+      const liveAgents=(box:Box)=>{let ay=box.y
+        frame.text(box.x,ay,`LIVE AGENTS (${active.length}/4 ACTIVE)`,box.w,c.bold+c.ink);ay+=2
+        if(!active.length)frame.text(box.x,ay++,'No agents running.',box.w,c.muted)
+        else for(const agent of active){if(ay>=box.bottom-1)break
+          const state=agentState(agent),selected=hit({x:box.x-1,y:ay,w:box.w+1,h:1},()=>focusAgent(agent))
+          frame.text(box.x,ay,activityGlyph(state),1,toneColor[activityTone[state]])
+          frame.text(box.x+2,ay++,`${agent.label} : ${activityLabels[state]}`,box.w-2,selected?c.chip+c.ink:agent.stoppage?c.red:c.ink)
+          const under=agent.stoppage?agent.stoppage.reason:panels.find(item=>item.id===agent.panelId)?.name??''
+          if(ay<box.bottom-1&&under)frame.text(box.x+2,ay++,under,box.w-2,agent.stoppage?c.red:c.muted)
         }
+        if(ay<box.bottom-1){ay++
+          const deploy=hit({x:box.x-1,y:ay,w:box.w+1,h:1},()=>{const first=panels[0];if(!first)scopeForm();else{selectedPanel=first.id;view='Agents';void refresh();addAgent()}})
+          frame.text(box.x,ay++,'[+] Deploy agent',box.w,deploy?c.chip+c.ink:c.accent)
+        }
+        return ay}
+
+      /** Where things stand, and anything that was left unfinished. */
+      const workspace=(box:Box)=>{let wy=box.y
+        frame.text(box.x,wy,'WORKSPACE',box.w,c.bold+c.ink);wy+=2
+        const say=(text:string,color=c.muted)=>{for(const line of wrap(text,box.w))if(wy<box.bottom-1)frame.text(box.x,wy++,line,box.w,color)}
+        if(!panels.length){say('Your workspace is quiet. Open a research space to start an agent.');wy++
+          say(width>=70?'Press F5, or select New research panel, to create one.':'Select New panel to create one.')}
+        else if(!active.length)say(`No agents are running. ${totals.open} lead${totals.open===1?'':'s'} open across ${panels.length} space${panels.length===1?'':'s'}.`)
+        else say(`${active.length} agent${active.length===1?'':'s'} working. ${totals.open} lead${totals.open===1?'':'s'} open, ${totals.findings} finding${totals.findings===1?'':'s'} confirmed.`)
+        if(stale.length&&wy<box.bottom-2){
+          wy++
+          frame.text(box.x,wy++,'LEFT IN THE MIDDLE',box.w,c.bold+c.gold)
+          for(const item of stale.slice(0,3)){if(wy>=box.bottom-1)break
+            const chosen=hit({x:box.x-1,y:wy,w:box.w+1,h:1},()=>select(item.panelId))
+            frame.text(box.x,wy++,`${item.panelName} · quiet ${item.days}d`,box.w,chosen?c.chip+c.ink:c.gold)
+            for(const line of wrap(item.text,box.w-2).slice(0,2))if(wy<box.bottom-1)frame.text(box.x+2,wy++,line,box.w-2,c.muted)
+          }
+        }
+        return wy}
+
+      /** Where the research lives, each space with what it holds. */
+      const researchSpaces=(box:Box)=>{let ry=box.y
+        frame.text(box.x,ry,`RESEARCH SPACES (${panels.length})`,box.w,c.bold+c.ink);ry+=2
+        if(!panels.length)frame.text(box.x,ry++,'None yet.',box.w,c.muted)
+        // Walk the panels, not the evidence counts: a space with nothing recorded in it yet still has to be listed.
+        else for(const space of panels){if(ry>=box.bottom-1)break
+          const id=space.id,name=space.name
+          const item=(investigation?.counts??[]).find((entry:any)=>entry.panelId===id)
+          const open=item?Math.max(0,item.total-item.closed-item.findings):0,findings=item?.findings??0
+          const current=id===selectedPanel,selected=hit({x:box.x-1,y:ry,w:box.w+1,h:1},()=>select(id))
+          const quiet=stale.find(entry=>entry.panelId===id)
+          frame.text(box.x,ry,current?'◆':'■',1,quiet?c.gold:current?c.accent:c.muted)
+          const counts=` [${open} lead${open===1?'':'s'}, ${findings} finding${findings===1?'':'s'}]`
+          const room=box.w-2
+          frame.text(box.x+2,ry++,(name.length+counts.length>room?name.slice(0,Math.max(1,room-counts.length-1))+'…':name)+counts,room,
+            selected?c.chip+c.ink:current?c.bold+c.ink:c.ink)
+        }
+        if(ry<box.bottom-1){ry++
+          const add=hit({x:box.x-1,y:ry,w:box.w+1,h:1},()=>scopeForm())
+          frame.text(box.x,ry++,'[+] Add space',box.w,add?c.chip+c.ink:c.accent)
+        }
+        return ry}
+
+      // Three columns where they fit; otherwise the sections stack in order of what you most need to see.
+      const columns=width>=108?3:width>=72?2:1
+      const columnW=Math.floor(width/columns)
+      const box=(index:number,startY=top):Box=>({x:index*columnW+2,w:(index===columns-1?width:(index+1)*columnW-1)-(index*columnW+2)-1,y:startY,bottom:floor})
+      for(let index=1;index<columns;index++)for(let row=y;row<floor;row++)frame.text(index*columnW,row,'│',1,c.border)
+
+      if(columns===3){liveAgents(box(0));workspace(box(1));researchSpaces(box(2))}
+      else if(columns===2){
+        // What needs you goes above where the research lives; who is working keeps its own column.
+        liveAgents(box(0))
+        researchSpaces({...box(1),y:workspace(box(1))+1})
+      }
+      else{
+        let next=workspace(box(0))+1
+        next=liveAgents({...box(0),y:next})+1
+        researchSpaces({...box(0),y:next})
       }
     }else if(!panel){frame.text(area.x,area.y,'Open a research space or select New panel.',area.w,c.muted)}
     else if(view==='Agents'){
@@ -671,6 +905,55 @@ export async function runTui(rpc:RpcClient) {
     }else if(view==='Scope'){
       const scope=panel.scopeHistory[0],type=`Type of security research: ${researchLabels[panel.type]}`,text=scope?(panel.type==='web'?[type,`Target: ${scope.targetName}`,`Authorized targets: ${parseWebTargets(scope.webTargets).targets.map(item=>item.text).join(', ')}`,`Rules of engagement: ${scope.roeReference?scope.roeReference+(/^https?:\/\//i.test(scope.roeReference)?' (link, agents read it before testing)':' (file, its text is saved)'):'written in the scope'}`,`Access: ${scope.accessMode==='read_write'?'State-changing tests allowed':'Read-only testing (no state changes)'}`,`Workspace: ${scope.workspacePath}`,`Restrictions: ${scope.restrictions||'None added'}`,'Kraflr shows these targets and rules to every agent; it cannot stop an agent’s own tools from reaching a host.','Changes to scope stop this panel’s earlier-scope agents.']:[type,`Target: ${scope.targetName}`,`Source: ${scope.repository||scope.repositoryDiscovery}`,`Workspace: ${scope.workspacePath}`,`Access: ${accessLabels[scope.accessMode]}`,`Restrictions: ${scope.restrictions||'None added'}`,`Prepared source: ${panel.checkout?.path??'Prepared before agent launch'}`,`Recorded commit: ${panel.checkout?.commit??'Automatic'}`,'Changes to scope stop this panel’s earlier-scope agents.']):['No scope saved. Select Edit scope.']
       let y=area.y;for(const line of wrap(text.join('\n\n'),area.w))if(y<height-3)frame.text(area.x,y++,line,area.w)
+    }else if(view==='Journal'){
+      // Organised rather than listed: grouped under the day the work happened, with the kind, the record and its author in
+      // fixed columns, so the shape of an investigation is readable down the page without opening anything.
+      frame.text(area.x,area.y,'Research journal',area.w,c.bold+c.accent)
+      // The counts read as a legend, each with the glyph used in the rows below, so the two can be matched at a glance.
+      const kinds=journal?journalTypes.filter(type=>journal!.counts[type]):[]
+      if(kinds.length){
+        let lx=area.x
+        for(const type of kinds){
+          const chip=`${journalGlyph(type)} ${journal!.counts[type]} ${journalShort(type,journal!.counts[type])}`
+          if(lx+chip.length>area.x+area.w-2)break
+          frame.text(lx,area.y+1,chip,chip.length,c.muted)
+          lx+=chip.length+2
+        }
+      }
+      else frame.text(area.x,area.y+1,'Nothing recorded yet. Agents write here with `kraflr agent note <type>` as they work.',area.w,c.muted)
+
+      let y=area.y+3
+      if(!journal?.records.length){
+        for(const line of wrap('A record is one step of the method: what the application is, what was seen, what did not fit, the claim being tested, the test and its result, and why work stopped. Nothing here means the agents are working from the conversation alone, which is what this tab exists to show you.',area.w))if(y<height-3)frame.text(area.x,y++,line,area.w,c.muted)
+      }
+      else{
+        // Column geometry, computed once: kind, then the record's own summary, then who wrote it on the right.
+        const kindX=area.x+8
+        const kindWidth=Math.max(...journalTypes.map(type=>journalLabels[type].length))
+        const authorWidth=Math.min(26,Math.max(12,Math.floor(area.w*0.22)))
+        const summaryX=kindX+kindWidth+2
+        const summaryWidth=Math.max(12,area.w-(summaryX-area.x)-authorWidth-3)
+        let currentDay=''
+        for(const[index,record]of journal.records.entries()){
+          if(y>=height-3)break
+          const day=dayLabel(record.createdAt)
+          if(day!==currentDay){
+            if(y+2>=height-3)break
+            if(currentDay)y++
+            currentDay=day
+            frame.text(area.x,y,day.toUpperCase(),area.w,c.bold+c.border)
+            frame.text(area.x+day.length+2,y++,'─'.repeat(Math.max(0,area.w-day.length-5)),area.w,c.border)
+          }
+          const selected=hit({x:area.x,y,w:Math.max(10,area.w-2),h:1},()=>{listIndex=index;showJournalRecord(record)})
+          const here=selected||listIndex===index
+          frame.text(area.x,y,clockTime(record.createdAt),5,c.border)
+          frame.text(area.x+6,y,journalGlyph(record.type),1,here?c.ink:c.accent)
+          frame.text(kindX,y,journalLabels[record.type],kindWidth,here?c.chip+c.ink:c.muted)
+          frame.text(summaryX,y,journalSummary(record),summaryWidth,here?c.chip+c.ink:c.ink)
+          const by=`${record.agentLabel}${record.model?' · '+record.model:''}`
+          frame.text(area.x+area.w-1-Math.min(by.length,authorWidth),y++,by,Math.min(by.length,authorWidth),c.muted)
+        }
+      }
     }else if(view==='Skills'){
       frame.text(area.x,area.y,'Skills',area.w,c.bold+c.accent)
       frame.text(area.x,area.y+1,'Short written instructions you can push into any live agent. They take effect from the agent\'s next turn.',area.w,c.muted)
@@ -703,8 +986,7 @@ export async function runTui(rpc:RpcClient) {
           {label:'Attack-surface map',run:()=>action(mapView)},
           {label:'Tool gateway status (Semgrep, Burp)',run:()=>action(gatewayStatusView)},
           {label:'Set Burp MCP URL',run:()=>action(setBurpUrl)},
-          {label:'Browser bridge status',run:()=>action(browserStatusView)},
-          {label:'Set browser CDP URL',run:()=>action(setBrowserUrl)}]
+]
       }
       frame.text(area.x,area.y,heading,area.w,c.bold+c.accent)
       frame.text(area.x,area.y+1,description,area.w,c.muted)
@@ -737,6 +1019,8 @@ export async function runTui(rpc:RpcClient) {
       if(!items.length)frame.text(area.x,area.y+3,'No items in this category yet. Open leads, killed leads and confirmed Findings will all appear here.',area.w,c.muted)
     }
     frame.text(0,height-1,Date.now()<noticeUntil?notice:busy?`${orbit()} Working…`:nativeInput?'Typing into agent / click a tab or Workspace controls to navigate':'Click a control, or Tab to it and select with Enter.',width,Date.now()<noticeUntil?toneColor[noticeTone]:busy?c.gold:c.muted)
+    // Which build you are looking at, on the workspace screen only, where there is room for it.
+    if(view==='Investigation'&&kraflrVersion&&width>=70){const stamp=`kraflr v${kraflrVersion}`;frame.text(width-stamp.length-1,height-1,stamp,stamp.length,c.border)}
     if(menu){hits=[];const banner=menu.banner,bn=banner?2:0,mw=Math.min(width-4,105),body=wrap(menu.lines.join('\n'),mw-6),mh=Math.min(height-3,Math.max(10+bn,Math.min(body.length,Math.max(12,height-18))+bn+Math.min(menu.choices.length,7)+5)),r={x:Math.floor((width-mw)/2),y:Math.floor((height-mh)/2),w:mw,h:mh};fill(frame,r);frame.box(r,menu.title,true,banner&&banner.tone!=='info'?toneColor[banner.tone]:c.accent)
       // The banner is the one line to read first: red for an error, yellow while something is in progress, green for a pass.
       if(banner)frame.text(r.x+2,r.y+2,banner.text,r.w-4,c.bold+toneColor[banner.tone])

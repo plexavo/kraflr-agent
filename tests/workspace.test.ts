@@ -203,6 +203,10 @@ test('old scope revisions migrate and a discovery note can be resolved in a new 
     DROP TABLE research_runs;
     DROP TABLE source_reviews;
     DROP TABLE fixture_runs;
+    DROP TABLE panel_stages;
+    DROP TABLE journal;
+    DROP TABLE model_events;
+    ALTER TABLE panels DROP COLUMN proofLevel;
     ALTER TABLE scope_revisions DROP COLUMN targetName;
     ALTER TABLE scope_revisions DROP COLUMN workspacePath;
     ALTER TABLE scope_revisions DROP COLUMN labPath;
@@ -210,6 +214,7 @@ test('old scope revisions migrate and a discovery note can be resolved in a new 
     ALTER TABLE scope_revisions DROP COLUMN repositoryMode;
     ALTER TABLE scope_revisions DROP COLUMN accessMode;
     ALTER TABLE scope_revisions DROP COLUMN roeReference;
+    DROP TABLE coverage;
     PRAGMA user_version = 1;
   `)
   oldDatabase.close()

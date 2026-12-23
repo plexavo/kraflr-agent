@@ -9,7 +9,7 @@ test('new agent context contains the saved research scope revision', () => {
   const now = new Date().toISOString()
   const panel = {
     id: 'test', name: 'The export investigation', type: 'source' as const,
-    createdAt: now, updatedAt: now, repositoryMode: 'known' as const, scopeVersion: 3,
+    createdAt: now, updatedAt: now, repositoryMode: 'known' as const, scopeVersion: 3, proofLevel: 1,
   }
   const scope = {
     ...emptyScope, version: 3, savedAt: now, targetName: 'Export module',

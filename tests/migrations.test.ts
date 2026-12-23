@@ -7,8 +7,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { openStore } from '../server/db.ts'
 import { emptyScope } from '../shared/research.ts'
 
-// The last four migrations add a per-panel running index, a Claude-capable agent_sessions table, the rules-of-engagement reference and the finding severity column.
-const newestMigrations = 4
+// The last seven migrations add a per-panel running index, a Claude-capable agent_sessions table, the rules-of-engagement reference, the finding
+// severity column, the advisory lead claim, the investigation stage, research journal and refusal log, and the coverage ledger.
+const newestMigrations = 7
 
 test('existing workspaces keep their agents and Parent while gaining the Claude kind and per-panel verification index', async () => {
   const base = await realpath(tmpdir()), folder = await mkdtemp(join(base, 'kraflr-migrate-')), file = join(folder, 'state.sqlite')
@@ -31,6 +32,12 @@ test('existing workspaces keep their agents and Parent while gaining the Claude 
       raw.exec(`
         ALTER TABLE lead_reviews DROP COLUMN severity;
         ALTER TABLE scope_revisions DROP COLUMN roeReference;
+        DROP TABLE lead_claims;
+        DROP TABLE panel_stages;
+        DROP TABLE journal;
+        DROP TABLE model_events;
+        DROP TABLE coverage;
+        ALTER TABLE panels DROP COLUMN proofLevel;
         DROP INDEX verification_running_panel;
         CREATE UNIQUE INDEX verification_running ON verification_runs (status) WHERE status = 'running';
         CREATE TABLE agent_sessions_old (
@@ -67,4 +74,45 @@ test('existing workspaces keep their agents and Parent while gaining the Claude 
     try { store.close() } catch { /* Already closed. */ }
     await rm(folder, { recursive: true, force: true })
   }
+})
+
+/**
+ * A schema version has to mean the same thing in every build that writes it. A workspace the released build already
+ * migrated arrives at its version with the released build's tables; opening it here must add what this build needs and
+ * keep what that one added, not decide nothing is owed because the numbers happen to match.
+ */
+test('a workspace the released build migrated moves forward without losing what that build added', async () => {
+  const base = await realpath(tmpdir()), folder = await mkdtemp(join(base, 'kraflr-parity-')), file = join(folder, 'state.sqlite')
+  try {
+    let store = openStore(file)
+    const panel = store.createPanel({ name: 'Parity', type: 'web' })
+    store.saveScope(panel.id, 0, { ...emptyScope, targetName: 'Synthetic', webTargets: 'https://app.example.test', notes: 'Synthetic lab.' })
+    store.close()
+
+    // Rewind to exactly what the released build leaves behind: its own newest table present, this build's absent.
+    const raw = new DatabaseSync(file)
+    const current = Number((raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
+    raw.exec(`
+      DROP TABLE coverage;
+      PRAGMA user_version = ${current - 1};
+    `)
+    assert.equal(raw.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'panel_stages'").get()!.n, 1,
+      'the released build had already created its own newest table')
+    raw.close()
+
+    const notices: { from: number; to: number }[] = []
+    store = openStore(file, { beforeMigrate: (notice) => { notices.push({ from: notice.from, to: notice.to }) } })
+    assert.deepEqual(notices, [{ from: current - 1, to: current }], 'the researcher is told a migration is about to run')
+    assert.equal(store.listPanels().length, 1, 'the research survives')
+    assert.equal(store.readStage(panel.id).stage, 'SCOPE')
+    assert.equal(store.readPanel(panel.id).proofLevel, 1)
+    assert.equal(store.journalCounts(panel.id).total, 0)
+    store.close()
+
+    const after = new DatabaseSync(file, { readOnly: true })
+    assert.equal(Number((after.prepare('PRAGMA user_version').get() as { user_version: number }).user_version), current)
+    const tables = (after.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((row) => row.name)
+    for (const name of ['lead_claims', 'panel_stages', 'journal', 'model_events', 'coverage']) assert.ok(tables.includes(name), `${name} is present`)
+    after.close()
+  } finally { await rm(folder, { recursive: true, force: true }) }
 })

@@ -26,6 +26,9 @@ import{saveConversation}from'./agent-records.ts'
 import{terminalTeamInstructions,type NativeTurn}from'../shared/terminal-team.ts'
 import{teamFileName,teamInstructions,teamContext}from'./team-context.ts'
 import{proxyEnvironment}from'../server/scope-proxy.ts'
+import{installMethodology,methodology}from'../server/methodology.ts'
+import{compiledContext}from'./recording.ts'
+import{providerFor,type RefusalOutcome}from'../shared/model-events.ts'
 
 type Native = { info: AgentTerminalInfo; token: string; cwd: string; process: ManagedTerminal; output: string; ready: boolean;
   prompt:NativePrompt;lastUserPrompt?:string;reserved?:boolean;
@@ -127,15 +130,29 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
     const name=agentDetails[session.info.kind].name,line=detail.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'').replace(/\s+/g,' ').trim().slice(0,240)
     const reason=kind==='limit'?`${name} hit a usage or rate limit${line?': '+line:'.'}`:kind==='exited'?`${name} exited without being stopped from Kraflr${line?' ('+line+')':'.'}`:`${name} stopped${line?': '+line:'.'}`
     session.info={...session.info,stoppage:{kind,reason,at:new Date().toISOString()}}
+    // A usage limit is the one refusal Kraflr can see for itself. Recording it costs the researcher nothing and is the
+    // difference between "the model keeps stopping" and a number they can act on.
+    if(kind==='limit')recordStop(session,'usage_limit',line)
   }
+  /** Writes a model event for something Kraflr observed rather than something an agent reported. Never blocks the session. */
+  function recordStop(session:Native,outcome:RefusalOutcome,detail:string){
+    try{
+      store.addModelEvent({panelId:session.info.panelId,agentId:session.info.id,model:session.info.model??'',
+        provider:providerFor(session.info.model??'',session.info.kind),adapter:session.info.kind,
+        stage:store.readStage(session.info.panelId).stage,task:session.lastUserPrompt?.slice(0,400)??'',
+        scopeGiven:true,outcome,auto:true,detail:session.redact(detail)})
+    }catch{/* the log is never worth losing the session over */}
+  }
+  const installPack = (cwd:string) => installMethodology(root,cwd)
   /** Text every native session reads first. Each agent gets the shell syntax its own tool actually runs. */
-  function sessionText(kind:NativeAgentKind,panel:PanelDetail,cwd:string){
-    return agentContext(panel).text + '\n\nKraflr terminal workspace. Keep all research within this scope. The kraflr command is available on PATH.\n'
+  function sessionText(kind:NativeAgentKind,panel:PanelDetail,cwd:string,packLine=''){
+    return (packLine?packLine+'\n\n':'') + agentContext(panel).text + '\n\nKraflr terminal workspace. Keep all research within this scope. The kraflr command is available on PATH.\n'
       + 'Use `kraflr agent context` for current scope/team and `kraflr agent ask <session-id> "specific question"` to collaborate with an existing same-panel agent. Do not spawn untracked agents.\n'
       + 'For flexible handoffs, use `kraflr agent send <id-or-unique-name> "task"` without waiting and `kraflr agent inbox` to read saved messages/results. Kraflr delivers each reply to a `send` into your prompt as soon as you are idle, so you do not have to poll the inbox; use it only to review history. Parent and Child are coordination roles, not communication restrictions. Never create a waiting cycle or auto-approve a native request.\n'
       + 'Record leads with `kraflr agent lead --title "..." --path '+(panel.type==='web'?'"POST /api/export" (the endpoint) ':'"src/file.php" --lines 10-20 ')+'--why "what you saw" --hypothesis "the suspected broken check" --attack "who reaches it and how" --impact "what an attacker gains"` as soon as you have one. Each of hypothesis, attack and impact needs at least 12 characters. Add `--id <lead id>` to update a lead you already recorded. A final kraflr-result JSON block is optional.\n'
       + 'Start by reading the saved attack-surface map with `kraflr agent map`.'+(panel.type!=='web'?' It may already hold a Semgrep first pass Kraflr ran automatically; treat each hit as a reachability question to answer, not as a finding, most are noise.':'')+' If there is none, map the target as you work (entry points, authentication, trust boundaries, sinks, what you already tested) and save it with `kraflr agent map --file map.md` (write map.md in your session folder; add --append to extend it), so no later session repeats your recon.\n'
-      + 'There is no Kraflr verification procedure: verify however you judge best. State plainly how far you proved it (reasoned from code, reproduced live with a request and response, or reproduced with a control case) in --why. Kill a lead your own test ruled out with `kraflr agent kill <lead-id> --tested "what you tried and what came back" --reason "why that rules it out"` (for a dead end that was never a lead, leave out the ID and add --title and --path). The researcher decides on the rest and can reopen anything you killed.\n'
+      + 'There is no Kraflr verification procedure: verify however you judge best. State plainly how far you proved it (reasoned from code, reproduced live with a request and response, or reproduced with a control case) in --why. To close a lead your own test ruled out, first record a closure checkpoint for it, then run `kraflr agent kill <lead-id> --tested "what you tried and what came back" --reason "why that rules it out"`; that records a request and the lead stays open until the researcher agrees, so do not report it as closed. For a dead end that was never a lead, leave out the ID and add --title and --path, which is saved straight away.\n'
+      + 'Read `kraflr agent state` before your first action and after any gap: it is the compiled record of this investigation, which your conversation is not. Record each step of the method with `kraflr agent note <type>` (run `kraflr agent note help` for the types and their fields).\n'
       + 'Use `kraflr agent note "plain English progress"` for a status update. Do not auto-approve native tool requests.\n'
       + terminalTeamInstructions+'\n'
       // Claude Code's Bash tool is Git Bash even on Windows; Cline and the others use the platform shell.
@@ -149,7 +166,7 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
     await privateFolder(join(cwd,'.cline'));await privateFolder(join(cwd,'.cline','hooks'))
     await privateFolder(join(cwd,'.cline','plugins'))
     await privateFile(join(cwd,'.cline','plugins','kraflr-team-policy.ts'),await readFile(join(root,'cli','cline-team-policy.ts'),'utf8'))
-    await privateFile(join(cwd, 'AGENTS.md'), sessionText('cline',panel,cwd))
+    await privateFile(join(cwd, 'AGENTS.md'), sessionText('cline',panel,cwd,await installPack(cwd)))
     // Cline never reads an MCP file from the project folder: it is pointed at this session's file, which also keeps the researcher's own servers.
     const shared = process.env.CLINE_MCP_SETTINGS_PATH?.trim() || join(process.env.CLINE_DATA_DIR?.trim() || join(process.env.CLINE_DIR?.trim() || join(homedir(),'.cline'),'data'),'settings','cline_mcp_settings.json')
     const mcpFile = join(cwd,'.cline','cline_mcp_settings.json')
@@ -175,7 +192,7 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
     await privateFolder(workdir)
     const role = input.role??saved?.role??'check kraflr agent team'
     const text = 'You are a scoped Kraflr teammate. Current role: '+role+'. Stay inside the saved scope and record leads with `kraflr agent lead`. '
-      + terminalTeamInstructions + '\n\n' + sessionText('claude',panel,cwd)
+      + terminalTeamInstructions + '\n\n' + sessionText('claude',panel,cwd,await installPack(cwd))
     await privateFile(join(cwd,'AGENTS.md'), text)
     // These settings apply to this session only (--settings); the researcher's own Claude Code configuration is never edited.
     const autonomy = autonomyFromEnvironment()
@@ -213,7 +230,7 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
     const context:Launch = { panel, input, saved, scope, id, cwd, token, nativeId: nativeId || undefined }
     const prepared = await (kind === 'claude' ? prepareClaude(context) : prepareCline(context))
     const env:NodeJS.ProcessEnv = { ...agentEnvironment(kind), PATH: pathList(bridgeBin), ...prepared.env, ...proxyFor(id,token,panel),
-      KRAFLR_SOCKET: socket, KRAFLR_AGENT_ID: id, KRAFLR_AGENT_TOKEN: token,KRAFLR_AGENT_SCRATCH:cwd,KRAFLR_TEAM_FILE:join(cwd,teamFileName) }
+      KRAFLR_SOCKET: socket, KRAFLR_AGENT_ID: id, KRAFLR_AGENT_TOKEN: token,KRAFLR_AGENT_SCRATCH:cwd,KRAFLR_AGENT_WORKDIR:prepared.workdir??cwd,KRAFLR_TEAM_FILE:join(cwd,teamFileName) }
     if(closing)throw new StoreError(503,'The terminal runtime is stopping.')
     store.readSourceScope(panel.id,scope.version)
     const terminal = process.platform === 'win32' ? spawnWindowsTerminal(executable, prepared.args, { cwd: prepared.workdir ?? cwd, cols: input.cols, rows: input.rows, env, name: 'xterm-256color' })
@@ -221,6 +238,9 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
     const label = input.label?.trim() || saved?.label || name
     if (!saved) store.saveAgentSession({ id, panelId: panel.id, kind, mode: 'terminal', label: input.label?.trim() || name, startedAt: new Date().toISOString(), scopeVersion: scope.version, nativeId: 'pty:',role:input.role })
     else store.saveAgentNativeId(panel.id, id, 'pty:' + (nativeId ?? ''))
+    // Which method this session was given, so a record can be read later against the version that produced it.
+    const pack = await methodology(root)
+    if (pack) store.recordSessionPack(panel.id, id, String(pack.version), pack.hash)
     let closed = () => {}
     const info: AgentTerminalInfo = { id, panelId: panel.id, kind, mode: 'terminal', label,
       state: 'running',activity:'starting', startedAt: saved?.startedAt ?? new Date().toISOString(), scopeVersion: scope.version, exitCode: null, chat: true, parent: store.agentParent(panel.id) === id }
@@ -280,7 +300,12 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
       const roster=terminals.list(),identity=roster.find(agent=>agent.id===id&&agent.panelId===panel)
       if(identity)text='Verified Kraflr runtime context for this managed turn. You are inside Kraflr; use this current roster instead of assuming a failed shell command means no team. kraflr-result is a fenced reply format, never a callable tool.\n'+JSON.stringify(teamContext(identity,roster,store.activeResearch()))+'\n\n'+text
       const session = sessions.get(id)
-      if (!session) return secretRedactor([bridgeTokens.get(id)]).redact(await legacy.researchTurn(panel, id, text, version, signal))
+      if (!session) {
+        // A managed turn, which in practice means OpenCode: it runs through its local API and has no prompt hook to answer with, so the compiled
+        // state rides at the head of the prompt Kraflr sends. Native panes are not given it here; their own hooks already carry it every turn.
+        if (identity) text = compiledContext(store, identity) + '\n\n' + text
+        return secretRedactor([bridgeTokens.get(id)]).redact(await legacy.researchTurn(panel, id, text, version, signal))
+      }
       current(session)
       if (session.pending||session.reserved) throw new StoreError(409, 'This native agent is already handling a task.')
       session.reserved=true
@@ -349,8 +374,10 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
         // A turn that ended on a provider limit or a rejected login cannot be retried by the same agent, so say so instead of leaving a silent idle pane.
         else if (payload.name === 'TaskError') {
           if (/rate_limit|billing_error/.test(errorType) || limitPattern.test(text)) markStopped(session, 'limit', text || errorType)
-          else if (/authentication_failed/.test(errorType)) markStopped(session, 'error', 'its login was rejected. ' + text)
+          else if (/authentication_failed/.test(errorType)) { markStopped(session, 'error', 'its login was rejected. ' + text); recordStop(session, 'auth_rejected', text || errorType) }
         }
+        // A turn the agent abandoned mid-run. Recorded as what it is; the researcher fills in what they did about it.
+        else if (payload.name === 'TaskCancel' && session.lastUserPrompt) recordStop(session, 'mid_run_cancel', text)
         if (text) session.messages.push({ id: randomUUID(), role: 'assistant', text })
         session.messages=session.messages.slice(-40)
         if (session.pending) {

@@ -111,8 +111,8 @@ async function relay(answer: (message: any) => object = () => ({})) {
     })
   })
   await new Promise<void>((done) => server.listen(socket, done))
-  const run = (event: object, extra: Record<string, string> = {}, name = '') => new Promise<{ stdout: string; code: number | null }>((done) => {
-    const child = spawn(process.execPath, [hook, name], { env: { ...process.env, KRAFLR_SOCKET: socket, KRAFLR_AGENT_ID: 'agent-1', KRAFLR_AGENT_TOKEN: 'token-1', ...extra }, stdio: ['pipe', 'pipe', 'ignore'] })
+  const run = (event: object, extra: Record<string, string> = {}, name = '', script = hook) => new Promise<{ stdout: string; code: number | null }>((done) => {
+    const child = spawn(process.execPath, [script, name], { env: { ...process.env, KRAFLR_SOCKET: socket, KRAFLR_AGENT_ID: 'agent-1', KRAFLR_AGENT_TOKEN: 'token-1', ...extra }, stdio: ['pipe', 'pipe', 'ignore'] })
     let stdout = ''; child.stdout.on('data', (chunk) => { stdout += chunk })
     child.on('close', (code) => done({ stdout, code }))
     child.stdin.end(JSON.stringify(event))
@@ -179,6 +179,23 @@ test('the Claude hook hands the runtime’s recording reminders back to Claude C
     assert.equal(r.received.at(-1).params.summary, 'app.example.test GET /a HTTP/1.1', 'headers and cookies are never reported')
     assert.deepEqual(await out({ hook_event_name: 'Stop', last_assistant_message: 'Done', stop_hook_active: false }), { decision: 'block', reason: 'Record before you finish.' })
     assert.deepEqual(await out({ hook_event_name: 'Stop', last_assistant_message: 'Saved', stop_hook_active: true }), {})
+  } finally { await r.close() }
+})
+
+test('the Cline hook hands the same compiled state back to Cline, in the shape Cline reads', async () => {
+  // Cline has no `hookSpecificOutput`: its hook output schema reads `contextModification`, capped at 50000 characters. The state an agent is given
+  // must not depend on which CLI picked up the panel, so this pins the Cline adapter against the Claude one above.
+  const r = await relay((message) => message.method === 'hook' && /^(?:UserPromptSubmit|TaskStart)$/.test(message.params.name) ? { context: '2 open leads.' } : {})
+  try {
+    const clineHook = resolve(import.meta.dirname, '..', 'cli', 'hook.ts')
+    const out = async (event: object) => JSON.parse((await r.run(event, {}, '', clineHook)).stdout)
+    assert.deepEqual(await out({ hookName: 'prompt_submit', userPromptSubmit: { prompt: 'go' }, taskId: 't1' }),
+      { contextModification: '2 open leads.', context: '2 open leads.' }, 'every prompt carries the state')
+    assert.deepEqual(await out({ hookName: 'agent_start', taskId: 't1' }),
+      { contextModification: '2 open leads.', context: '2 open leads.' }, 'and so does the start of a task')
+    assert.equal(r.received.find((message: any) => message.params?.name === 'UserPromptSubmit') !== undefined, true, 'Cline event names are mapped to Kraflr names')
+    // A turn that ends is reported, but nothing is injected into it.
+    assert.deepEqual(await out({ hookName: 'agent_end', taskId: 't1', outputText: 'done' }), {})
   } finally { await r.close() }
 })
 

@@ -15,9 +15,18 @@ try {
     }
     process.stdout.write('{}\n');process.exit(0)
   }
-  try { await client.call('hook', { name: names[name] ?? name,
-    sessionId: event.sessionContext?.rootSessionId ?? event.sessionId ?? event.taskId, text: event.turn?.outputText ?? event.result?.text ?? event.outputText ?? '',
-    prompt:event.userPromptSubmit?.prompt,timestamp:event.timestamp,
-    status: event.result?.status ?? event.turn?.status }, 3000) } finally { client.close() }
+  try {
+    const answer = await client.call('hook', { name: names[name] ?? name,
+      sessionId: event.sessionContext?.rootSessionId ?? event.sessionId ?? event.taskId, text: event.turn?.outputText ?? event.result?.text ?? event.outputText ?? '',
+      prompt:event.userPromptSubmit?.prompt,timestamp:event.timestamp,
+      status: event.result?.status ?? event.turn?.status }, 3000) as { context?: unknown } | undefined
+    // Kraflr puts the saved state in front of the session at its start and again with every prompt, so the method does not depend on the agent
+    // remembering to ask. Cline reads it from `contextModification`, which it caps at 50000 characters; `context` is accepted too, so both are sent.
+    if ((name === 'prompt_submit' || name === 'agent_start' || name === 'UserPromptSubmit' || name === 'TaskStart') && typeof answer?.context === 'string') {
+      const text = answer.context.slice(0, 49_000)
+      process.stdout.write(JSON.stringify({ contextModification: text, context: text }) + '\n')
+      process.exit(0)
+    }
+  } finally { client.close() }
 } catch { /* A detached/unavailable client must not change a native tool decision. */ }
 process.stdout.write('{}\n')
