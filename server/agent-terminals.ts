@@ -266,7 +266,7 @@ export function createAgentTerminals(scratchRoot: string, store: ResearchStore, 
     const instructions = join(cwd, 'AGENTS.md')
     // The research method goes to every agent kind, not only the native panes, so which CLI picks up a lead cannot change
     // what method it is held to. The line points at the pack installed in this session's own folder.
-    const packLine = await installMethodology(repoRoot, cwd)
+    const packLine = await installMethodology(repoRoot, cwd, panel.type === 'source')
     if (!existsSync(instructions)) writeFileSync(instructions, (packLine ? packLine + '\n\n' : '') + context.text + (extraInstructions ?? ''), { flag: 'wx', mode: 0o600 })
     else if(extraInstructions){
       if(lstatSync(instructions).isSymbolicLink())throw new StoreError(409,'The session instruction file is linked elsewhere. Start a fresh session.')

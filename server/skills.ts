@@ -5,6 +5,8 @@ import { parseSkill, type Skill, type SkillPack } from '../shared/skills.ts'
 
 /** The bundled methodology pack's folder name, under `skills/`. */
 export const methodologyPack = 'kraflr-methodology'
+/** Added beside the method for open source reviews. */
+export const sourceReviewPack = 'kraflr-source-review'
 
 /**
  * Loads a skill folder: `SKILL.md` and every `references/*.md` beside it. The hash covers each file's path and bytes in a

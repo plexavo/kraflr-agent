@@ -5,7 +5,7 @@ import { report } from '../server/research-team.ts'
 import { recordId } from './agent-records.ts'
 import { agentClosureRequested, agentConfirmed, agentKilled, closureRejected, closureRequest, isOpenLead, severities, type Severity } from '../shared/evidence.ts'
 import { duplicateAt, stopReasons, textOverlap } from '../shared/journal.ts'
-import { latestCheckpoint } from './journal-commands.ts'
+import { latestCheckpoint, requireSourceReady } from './journal-commands.ts'
 
 const secureFields = [['--hypothesis', 'hypothesis'], ['--attack', 'attack'], ['--impact', 'impact']] as const
 
@@ -46,6 +46,7 @@ export function recordLead(store: ResearchStore, agent: AgentTerminalInfo, param
   const startLine = lines ? Number(lines[1]) : 1, endLine = lines ? Number(lines[2] ?? lines[1]) : 1
   const parsed = report('```kraflr-result\n' + JSON.stringify({ summary: title, leads: [{ kind: 'lead', title, explanation: why, plainExplanation: plain, path, startLine, endLine, ...(id ? { id } : {}), security }] }) + '\n```')
   if (parsed.leads.length !== 1 || parsed.leads[0]!.kind !== 'lead') throw new StoreError(400, 'The lead was not valid. Keep --lines within 120 lines and --path a short file path or endpoint.')
+  requireSourceReady(store, agent, true)
   // Checked before it is written, and only ever reported: Kraflr's own dedup already merges genuine repeats of the same
   // location, so this is about the same suspicion written twice in different words, which only a reader can judge.
   const alike = id ? undefined : store.openLeadsForBrief(agent.panelId)

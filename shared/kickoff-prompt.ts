@@ -2,6 +2,7 @@ import { accessLabels, researchLabels } from './research.ts'
 import type { PanelDetail } from './research.ts'
 import { proofCeilingFrom, proofCeilingSaid } from './journal.ts'
 import { parseWebTargets } from './web-scope.ts'
+import { agentClones } from './source-acquisition.ts'
 
 const clip = (text: string, limit: number) => text.length > limit ? text.slice(0, limit).trimEnd() + '…' : text
 
@@ -23,6 +24,13 @@ function depthClause(depth: HuntDepth, type: 'web' | 'source'): string {
   if (depth === 'quick') return `Work alone for this pass — do not start a Child. Time-box yourself to about 15 minutes and narrow the ground to the highest-value spots (${type === 'web' ? 'auth, access control, obvious injection points, exposed admin/debug endpoints' : 'auth, input handling, known-dangerous sinks'}) rather than covering everything. Narrow what you cover, not how you work: a short profile of the surface you chose still comes before the first test.`
   if (depth === 'deep') return `${type === 'web' ? 'Go exhaustive: cover every authorized target you can enumerate, not just the obvious ones.' : 'Read exhaustively, not just the obvious entry points.'} Delegate freely — hand a Child ${type === 'web' ? 'parallel ground' : 'whole modules or directories to review in parallel'} whenever it would save time (\`kraflr agent send\`), and challenge or hunt variants of what you find as you go rather than waiting.`
   return 'Use a Child only if it clearly saves time (`kraflr agent send`).'
+}
+
+/** How far back to read, by depth. Every depth reads history; a deeper pass goes further and chases more variants. */
+function historyClause(depth: HuntDepth): string {
+  if (depth === 'quick') return 'History: fetch the last 3 months, read the latest security fixes on your one surface and check the code beside each for the same mistake.'
+  if (depth === 'deep') return 'History: fetch the last 3 years, patch-diff every security fix on the surfaces you cover, hunt each mistake across the tree (fetching folders as that leads), and check whether each fix is complete.'
+  return 'History: fetch the last year, patch-diff the security fixes on your surfaces, and look for the same mistake in sibling code and for fixes that guard one caller but not another.'
 }
 
 /** What the saved scope and the panel setting allow, said as the ceiling the experiment gate will hold you to. */
@@ -92,12 +100,16 @@ export function kickoffPrompt(panel: PanelDetail, depth: HuntDepth = 'standard')
   return [
     `Research objective: review ${target} (${researchLabels.source}, scope revision ${scope.version}).`,
     '',
-    `Source: ${source}. Kraflr prepares the checkout; inspect only that checkout.`,
+    agentClones(scope)
+      ? `Source: ${source}. Fetch it yourself, in pieces, into ${scope.sourceFolder}: follow "Getting the source" in your instructions and the kraflr-source-review skill, then run \`kraflr agent source register\`. Never download the whole repository at once; widen only where the code leads.`
+      : `Source: ${source}. Kraflr prepares the checkout; inspect only that checkout.`,
     `Access: ${accessLabels[scope.accessMode].toLowerCase()}.${restrictions ? ' Restrictions: ' + clip(restrictions, 400) : ''}`,
     proofLine(panel),
     ...(scope.repositoryMode === 'discover' ? ['', `The official repository is not confirmed yet: find it first (${clip(scope.repositoryDiscovery.trim() || 'use the target name', 300)}) and return a repositorySuggestion for me to review before any analysis.`] : []),
     '',
     ...methodClause('source'),
+    '',
+    `${historyClause(depth)} Record it with \`kraflr agent note history_review --commits "…" --looked-for "…" --found "…"\`; Kraflr refuses leads and experiments until you have.`,
     '',
     leadClause('exact file and lines'),
     '',

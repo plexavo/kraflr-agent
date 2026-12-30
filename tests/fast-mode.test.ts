@@ -12,6 +12,8 @@ function setup(type: 'source' | 'web' = 'web') {
   const store = openStore(':memory:'), panel = store.createPanel({ name: 'Fast mode', type })
   store.saveScope(panel.id, 0, type === 'web' ? { ...emptyScope, targetName: 'Demo', webTargets: 'http://127.0.0.1:8080', notes: 'Local lab only.', repositoryMode: 'known' } : { ...emptyScope, targetName: 'Demo', repository: 'https://example.test/demo.git', revision: 'v1' })
   const agent: AgentTerminalInfo = { id: randomUUID(), panelId: panel.id, kind: 'claude', mode: 'terminal', label: 'Parent', parent: true, state: 'running', chat: true, scopeVersion: 1, startedAt: 'now', exitCode: null }
+  // A source lead waits for the history review; these tests are about the lead itself.
+  if (type === 'source') store.addJournal({ panelId: panel.id, scopeVersion: 1, type: 'history_review', payload: { commits: ['b'.repeat(40)], lookedFor: 'Past security fixes in the importer', found: 'No earlier fix in the importer touches URL handling.' }, supersedes: null, agentId: null, agentLabel: 'Researcher', model: '', provider: '' })
   return { store, panel, agent }
 }
 const full = { title: 'SSRF in the importer', path: 'POST /api/import', plain: 'The site pulls URLs the user hands it, so a logged-in user can trick the server into fetching private internal pages.', why: 'The url field is fetched server-side. Reproduced live: the response contained the metadata page.', hypothesis: 'The importer fetches any URL the caller supplies.', attack: 'Any logged-in user posts an internal URL to /api/import.', impact: 'Internal services and cloud metadata become reachable.' }

@@ -175,7 +175,10 @@ export function buildContextPack(store: ResearchStore, panelId: string, task = '
 
   // What to do next, in the order the method wants it: finish the profile, explain an anomaly, test a hypothesis, then report.
   const nextAction = !scope ? 'Ask the researcher to save an authorized scope. Nothing is tested before that.'
+    : !web && scope.sourceFolder && !panel.checkout ? 'Get the source: clone in pieces as "Getting the source" says, then run `kraflr agent source register`.'
     : !profiles.length ? 'Record the application profile first (`kraflr agent note application_profile`). Understand the application before testing it.'
+    : !web && scope.repositoryMode === 'known' && scope.repository && !store.listJournal(panelId, 'history_review', panel.scopeVersion, 1).length
+      ? 'Review the git history: read past security fixes, look for the same mistake elsewhere, then record `kraflr agent note history_review`. Leads and experiments wait for it.'
     : openHypotheses.length ? `Run the test that separates hypothesis ${openHypotheses[0]!.id} from its alternatives, then record the experiment.`
     : openAnomalies.length ? `Turn anomaly ${openAnomalies[0]!.id} into a hypothesis with alternatives and a test, or explain it.`
     : leads.length ? `Verify open lead ${leads[0]!.id}, then confirm or kill it.`

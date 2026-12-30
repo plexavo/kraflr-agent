@@ -83,6 +83,12 @@ if(command==='--core'){
       else if(args[0]==='help'||args[0]==='--help')result={types:journalTypes}
       else result=await rpc.call('note',{text:args.join(' ')})
     }
+    else if(sub==='source'){
+      // `source` shows the clone folder and rules; `source register` after cloning; `source widen --folders … --reason …` after adding a folder.
+      const action=args[0]&&!args[0].startsWith('--')?args.shift():undefined
+      if(action&&action!=='register'&&action!=='widen')throw new Error('kraflr agent source [register | widen --folders "…" --reason "…"]')
+      result=await rpc.call('source',{...parseFlags(args),action},0x7fffffff)
+    }
     else if(sub==='map'){
       // `map` reads the saved attack-surface map. `map --file map.md` (from the session folder) or `map --text "..."` saves one; add --append to extend it.
       const append=args.includes('--append'),rest=args.filter(arg=>arg!=='--append')

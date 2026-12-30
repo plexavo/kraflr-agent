@@ -57,6 +57,8 @@ export const emptyScope: ScopeInput = {
 
 export interface ScopeRevision extends ScopeInput {
   checkoutPath?: string
+  /** Where the agent clones a remote repository to. Derived from the workspace and panel, never saved or edited. */
+  sourceFolder?: string
   resolvedCommit?: string
   version: number
   savedAt: string

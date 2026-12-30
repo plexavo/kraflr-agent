@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadSkillPack, methodologyPack } from './skills.ts'
+import { loadSkillPack, methodologyPack, sourceReviewPack } from './skills.ts'
 import { packInstruction, type SkillPack } from '../shared/skills.ts'
 
 /**
@@ -22,13 +22,20 @@ export async function methodology(root: string): Promise<SkillPack | undefined> 
   return cached
 }
 
-/** Writes the pack into `cwd` and returns the one instruction line that points at it, or '' when there is no pack. */
-export async function installMethodology(root: string, cwd: string): Promise<string> {
-  const pack = await methodology(root)
-  if (!pack) return ''
-  const folder = join(cwd, methodologyPack)
+async function writePack(pack: SkillPack, cwd: string, name: string) {
+  const folder = join(cwd, name)
   await mkdir(folder, { recursive: true, mode: 0o700 })
   await mkdir(join(folder, 'references'), { recursive: true, mode: 0o700 })
   for (const file of pack.files) await writeFile(join(folder, ...file.path.split('/')), file.body, { mode: 0o600 })
-  return packInstruction(pack, methodologyPack)
+}
+
+/** Writes the pack into `cwd` and returns the instruction lines that point at it, or '' when there is no pack. */
+export async function installMethodology(root: string, cwd: string, source = false): Promise<string> {
+  const pack = await methodology(root)
+  if (!pack) return ''
+  await writePack(pack, cwd, methodologyPack)
+  const review = source ? await loadSkillPack(join(root, 'skills', sourceReviewPack)).catch(() => undefined) : undefined
+  if (!review) return packInstruction(pack, methodologyPack)
+  await writePack(review, cwd, sourceReviewPack)
+  return packInstruction(pack, methodologyPack) + `\nThis is an open source review: also read ${sourceReviewPack}/SKILL.md (version ${review.version}) before you fetch or read any code, and follow it.`
 }

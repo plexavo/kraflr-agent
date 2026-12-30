@@ -20,7 +20,7 @@ export function managedAgentPolicy(scope: ScopeRevision, cwd?: string, gateway?:
     { action: 'tool.use', resource: 'execute:*', effect: 'deny' },
     { action: 'tool.use', resource: 'subagent:*', effect: 'deny' },
   ]
-  const repository = scope.checkoutPath ?? scope.repository
+  const repository = scope.checkoutPath ?? scope.sourceFolder ?? scope.repository
   if (scope.repositoryMode === 'known' && isAbsolute(repository)) {
     let root = ''
     try {

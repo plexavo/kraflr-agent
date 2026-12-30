@@ -11,19 +11,19 @@ import type { AccessMode } from './research.ts'
  * cannot alter a CHECK constraint, and `type` is deliberately a plain validated TEXT column.
  */
 export const journalTypes = ['application_profile', 'observation', 'anomaly', 'opportunity',
-  'hypothesis', 'experiment', 'checkpoint', 'review', 'proof_gap'] as const
+  'hypothesis', 'experiment', 'checkpoint', 'review', 'proof_gap', 'history_review'] as const
 export type JournalType = typeof journalTypes[number]
 
 export const journalLabels: Record<JournalType, string> = {
   application_profile: 'Application profile', observation: 'Observation', anomaly: 'Anomaly',
   opportunity: 'Opportunity', hypothesis: 'Hypothesis', experiment: 'Experiment',
-  checkpoint: 'Checkpoint', review: 'Review', proof_gap: 'Proof gap',
+  checkpoint: 'Checkpoint', review: 'Review', proof_gap: 'Proof gap', history_review: 'History review',
 }
 
 /** The id prefix each type gets, so an agent can tell what an id refers to and type it back without copying a UUID. */
 export const journalPrefixes: Record<JournalType, string> = {
   application_profile: 'prof', observation: 'obs', anomaly: 'anom', opportunity: 'opp',
-  hypothesis: 'hyp', experiment: 'exp', checkpoint: 'chk', review: 'rev', proof_gap: 'gap',
+  hypothesis: 'hyp', experiment: 'exp', checkpoint: 'chk', review: 'rev', proof_gap: 'gap', history_review: 'hist',
 }
 const prefixToType = new Map(Object.entries(journalPrefixes).map(([type, prefix]) => [prefix, type as JournalType]))
 export const journalIdPattern = `^(?:${Object.values(journalPrefixes).join('|')})-[a-f0-9]{8}$`
@@ -217,6 +217,16 @@ const payloads = {
     wouldSettle: trimmed(10, 1000, 'what would settle it'),
     confidence: z.enum(['low', 'medium', 'high']).default('medium'),
   }),
+
+  // What the project's own past fixes say about where to look. Kraflr checks the cited commits against the clone.
+  history_review: z.object({
+    commits: z.union([z.string(), z.array(z.string())])
+      .transform((value) => (Array.isArray(value) ? value : [value]).flatMap((item) => item.split(/[\s,]+/)).filter(Boolean).slice(0, 40))
+      .refine((value) => value.length > 0, { message: 'commits needs at least one commit hash you read.' }),
+    lookedFor: block(20, 2000, 'what you looked for'),
+    found: block(30, 4000, 'what the history showed, including where the same mistake may remain'),
+    variantsChecked: optionalText(2000),
+  }),
 } satisfies Record<JournalType, z.ZodType>
 
 export type JournalPayloads = { [K in JournalType]: z.output<(typeof payloads)[K]> }
@@ -248,6 +258,7 @@ export const journalFields: Record<JournalType, { required: string[]; optional: 
   checkpoint: { required: ['purpose', 'investigated', 'verified', 'rejected', 'unknown', 'reason', 'stop-reason'], optional: ['lead', 'stage'] },
   review: { required: ['subject', 'verdict', 'alternative', 'evidence'], optional: [] },
   proof_gap: { required: ['what', 'tried', 'gap', 'would-settle'], optional: ['subject', 'confidence'] },
+  history_review: { required: ['commits', 'looked-for', 'found'], optional: ['variants-checked'] },
 }
 
 /** CLI flag names mapped to payload fields, so `--entry-points` and `--next-question` reach the right place. */
@@ -256,7 +267,7 @@ const flagAliases: Record<string, string> = {
   'stop-reason': 'stopReason', 'evidence-needed': 'evidenceNeeded', 'expected-if-true': 'expectedIfTrue',
   'expected-if-alternative': 'expectedIfAlternative', 'profile-not-applicable': 'profileNotApplicable',
   'scope-note': 'scopeNote', 'where-seen': 'whereSeen', 'why': 'whyInteresting', 'why-interesting': 'whyInteresting',
-  'would-settle': 'wouldSettle', 'settles': 'wouldSettle',
+  'would-settle': 'wouldSettle', 'settles': 'wouldSettle', 'looked-for': 'lookedFor', 'variants-checked': 'variantsChecked',
   'alternative': 'strongestAlternative', 'hypothesis': 'hypothesisId', 'observation': 'observationId',
   'lead': 'leadId', 'fact': 'facts', 'inference': 'inferences', 'unknown': 'unknowns',
   'explanation': 'explanations', 'alternatives': 'alternatives', 'observations': 'observations',
@@ -332,6 +343,7 @@ export function journalSummary(record: Pick<JournalRecord, 'type' | 'payload'>):
     case 'checkpoint': return join(': ', text('purpose'), text('reason'))
     case 'review': return join(' — ', text('subject'), text('verdict'))
     case 'proof_gap': return join(' — ', text('what'), text('gap') && `gap: ${text('gap')}`)
+    case 'history_review': return join(' — ', text('lookedFor'), text('found'))
     default: return ''
   }
 }

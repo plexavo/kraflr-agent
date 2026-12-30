@@ -17,6 +17,7 @@ import { journalLabels, journalSummary, journalTypes, proofLevelLabels, proofLev
 import { coverageOutcomes, coverageOutcomeLabels, coverageSummaryLine, openCoverageOutcomes, type CoverageOutcome, type CoverageRow } from '../shared/coverage.ts'
 import { stageLabels, stages, type StageRecord } from '../shared/investigation.ts'
 import { refusalOutcomeLabels, type ModelEvent, type RefusalRate } from '../shared/model-events.ts'
+import { acquisitionRules, agentClones, historyRules } from '../shared/source-acquisition.ts'
 import { activity, activityGlyph, activityLabels, activityTone, assignedWork, visibleAttention, visibleLimit, orbit, kraflrAscii } from './activity.ts'
 import { TerminalInput, type TerminalInputEvent } from './terminal-input.ts'
 import type { AgentAttention } from '../shared/agent-terminal.ts'
@@ -45,10 +46,10 @@ type View=TabName|'Agents'|'Investigation'
 const journalShort=(type:JournalType,count:number)=>{
   const words:Record<JournalType,[string,string]>={application_profile:['profile','profiles'],observation:['observation','observations'],
     anomaly:['anomaly','anomalies'],opportunity:['opportunity','opportunities'],hypothesis:['hypothesis','hypotheses'],
-    experiment:['experiment','experiments'],checkpoint:['checkpoint','checkpoints'],review:['review','reviews'],proof_gap:['proof gap','proof gaps']}
+    experiment:['experiment','experiments'],checkpoint:['checkpoint','checkpoints'],review:['review','reviews'],proof_gap:['proof gap','proof gaps'],history_review:['history review','history reviews']}
   const pair=words[type];return pair?pair[count===1?0:1]:type
 }
-const journalGlyph=(type:JournalType)=>({application_profile:'▣',observation:'·',anomaly:'?',opportunity:'+',hypothesis:'△',experiment:'→',checkpoint:'■',review:'⟲',proof_gap:'◇'})[type]??'·'
+const journalGlyph=(type:JournalType)=>({application_profile:'▣',observation:'·',anomaly:'?',opportunity:'+',hypothesis:'△',experiment:'→',checkpoint:'■',review:'⟲',proof_gap:'◇',history_review:'↺'})[type]??'·'
 /** How long ago, in the roughest terms that are still useful. */
 const ago=(at:string)=>{const ms=Date.now()-Date.parse(at);if(!Number.isFinite(ms))return ''
   const minutes=Math.round(ms/60_000);if(minutes<1)return 'just now';if(minutes<60)return minutes+'m ago'
@@ -350,6 +351,10 @@ export async function runTui(rpc:RpcClient) {
     })
   })
   /** The compiled state, as the agents receive it. Useful for reading it yourself, or pasting it into a model outside Kraflr. */
+  /** The part of a source review's scope that Kraflr sets itself. Shown in full, and not editable. */
+  const sourceRules=()=>{const scope=panel?.scopeHistory[0];if(!scope){show('Source rules',['Save a scope first.']);return}
+    show('Source rules · set by Kraflr, read-only',[...(agentClones(scope)?['Getting the source','',...acquisitionRules(scope),'']:['Kraflr uses the clone or checkout already named in this scope; agents do not fetch it.','']),
+      'Git history','',...historyRules(scope.checkoutPath??scope.sourceFolder??'')])}
   const packView=async()=>{const result=await rpc.call('pack',{panel:selectedPanel});show('Compiled investigation state',String(result.markdown).split('\n'))}
   /** Every time a model declined authorized work, and what it cost. Kraflr records these; it never works around one. */
   const refusalView=async()=>{
@@ -747,7 +752,7 @@ export async function runTui(rpc:RpcClient) {
       tool('New session',addAgent);if(panel?.type==='web')tool('Traffic',()=>void action(()=>trafficMenu()));if(!side){tool('Agent controls',agentMenu);tool('Record',recordMenu);tool('Tools',toolsMenu)}
       if(nativeInput){x=Math.max(x,width-'Workspace controls'.length-3);tool('Workspace controls',()=>{nativeInput=false;mark()})}
     }
-    else if(view==='Scope'){tool('Edit scope',()=>scopeForm(true),true);if(panel?.type!=='web')tool('Review repository',()=>void action(repositorySuggestion));tool('Attack-surface map',()=>void action(mapView))}
+    else if(view==='Scope'){tool('Edit scope',()=>scopeForm(true),true);if(panel?.type!=='web'){tool('Review repository',()=>void action(repositorySuggestion));tool('Source rules',sourceRules)};tool('Attack-surface map',()=>void action(mapView))}
     else if(view==='Findings'){const current=evidence?.leads?.[listIndex];if(current&&current.tag==='lead')tool('Rule out selected lead',killLead);tool('Export report',()=>void action(exportFindingsReport));if(evidenceOffset)tool('Previous',()=>{evidenceOffset=Math.max(0,evidenceOffset-25);listIndex=0;void refresh()});if(evidence?.more)tool('Next',()=>{evidenceOffset+=25;listIndex=0;void refresh()})}
     else if(view==='Journal'){tool('Set stage',stageForm,true);tool('Set proof level',proofForm);tool('Compiled state',()=>void action(packView));tool('Coverage',()=>void action(coverageView));tool('Refusal log',()=>void action(refusalView));tool('Import notes',importForm);tool('Models allowed',modelListForm)
       if(journalOffset)tool('Previous',()=>{journalOffset=Math.max(0,journalOffset-25);listIndex=0;void refresh()})
@@ -903,7 +908,7 @@ export async function runTui(rpc:RpcClient) {
         frame.text(r.x+3+status.length,r.y+r.h-2,` · ${agentDetails[agent.kind].name}${agent.model?' · '+agent.model:''}${pane?.attaching?' · connecting':''}`,Math.max(0,r.w-4-status.length),c.muted)
       }
     }else if(view==='Scope'){
-      const scope=panel.scopeHistory[0],type=`Type of security research: ${researchLabels[panel.type]}`,text=scope?(panel.type==='web'?[type,`Target: ${scope.targetName}`,`Authorized targets: ${parseWebTargets(scope.webTargets).targets.map(item=>item.text).join(', ')}`,`Rules of engagement: ${scope.roeReference?scope.roeReference+(/^https?:\/\//i.test(scope.roeReference)?' (link, agents read it before testing)':' (file, its text is saved)'):'written in the scope'}`,`Access: ${scope.accessMode==='read_write'?'State-changing tests allowed':'Read-only testing (no state changes)'}`,`Workspace: ${scope.workspacePath}`,`Restrictions: ${scope.restrictions||'None added'}`,'Kraflr shows these targets and rules to every agent; it cannot stop an agent’s own tools from reaching a host.','Changes to scope stop this panel’s earlier-scope agents.']:[type,`Target: ${scope.targetName}`,`Source: ${scope.repository||scope.repositoryDiscovery}`,`Workspace: ${scope.workspacePath}`,`Access: ${accessLabels[scope.accessMode]}`,`Restrictions: ${scope.restrictions||'None added'}`,`Prepared source: ${panel.checkout?.path??'Prepared before agent launch'}`,`Recorded commit: ${panel.checkout?.commit??'Automatic'}`,'Changes to scope stop this panel’s earlier-scope agents.']):['No scope saved. Select Edit scope.']
+      const scope=panel.scopeHistory[0],type=`Type of security research: ${researchLabels[panel.type]}`,text=scope?(panel.type==='web'?[type,`Target: ${scope.targetName}`,`Authorized targets: ${parseWebTargets(scope.webTargets).targets.map(item=>item.text).join(', ')}`,`Rules of engagement: ${scope.roeReference?scope.roeReference+(/^https?:\/\//i.test(scope.roeReference)?' (link, agents read it before testing)':' (file, its text is saved)'):'written in the scope'}`,`Access: ${scope.accessMode==='read_write'?'State-changing tests allowed':'Read-only testing (no state changes)'}`,`Workspace: ${scope.workspacePath}`,`Restrictions: ${scope.restrictions||'None added'}`,'Kraflr shows these targets and rules to every agent; it cannot stop an agent’s own tools from reaching a host.','Changes to scope stop this panel’s earlier-scope agents.']:[type,`Target: ${scope.targetName}`,`Source: ${scope.repository||scope.repositoryDiscovery}`,`Workspace: ${scope.workspacePath}`,`Access: ${accessLabels[scope.accessMode]}`,`Restrictions: ${scope.restrictions||'None added'}`,`Prepared source: ${panel.checkout?.path??(agentClones(scope)?'Not registered yet; the agent clones it into '+scope.sourceFolder:'Prepared before agent launch')}`,`Recorded commit: ${panel.checkout?.commit??'Automatic'}`,`Source rules: set by Kraflr and given to every agent (${agentClones(scope)?'clone in pieces, ':''}review git history). Select Source rules to read them.`,'Changes to scope stop this panel’s earlier-scope agents.']):['No scope saved. Select Edit scope.']
       let y=area.y;for(const line of wrap(text.join('\n\n'),area.w))if(y<height-3)frame.text(area.x,y++,line,area.w)
     }else if(view==='Journal'){
       // Organised rather than listed: grouped under the day the work happened, with the kind, the record and its author in

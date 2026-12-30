@@ -88,7 +88,11 @@ test('a web agent is told its authorized targets and rules, how a link is handle
   assert.match(text({ accessMode: 'read_write' }), /state-changing tests/)
   const code = store.createPanel({ name: 'Code', type: 'source' })
   const sourceText = agentContext(store.saveScope(code.id, 0, source)).text
-  assert.match(sourceText, /Type of security research: Open-source code review/); assert.match(sourceText, /prepared checkout/); assert.doesNotMatch(sourceText, /Authorized web targets/)
+  assert.match(sourceText, /Type of security research: Open-source code review/); assert.match(sourceText, /You fetch the source yourself, in pieces/); assert.match(sourceText, /## Getting the source \(set by Kraflr/); assert.match(sourceText, /## Git history/); assert.doesNotMatch(sourceText, /Authorized web targets/)
+  // A local clone the researcher already has is used as it is; its history is still reviewed.
+  const local = store.createPanel({ name: 'Local', type: 'source' })
+  const localText = agentContext(store.saveScope(local.id, 0, { ...source, repository: process.cwd() })).text
+  assert.match(localText, /prepared checkout/); assert.doesNotMatch(localText, /## Getting the source/); assert.match(localText, /## Git history/)
 })
 
 test('the prepared research prompt is built from the saved scope for each type, works alone and makes a Child optional', () => {

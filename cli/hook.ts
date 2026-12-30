@@ -1,4 +1,5 @@
 import { RpcClient } from './ipc.ts'
+import { unrestrictedClone, unrestrictedCloneRefusal } from '../shared/source-acquisition.ts'
 let raw = ''
 for await (const chunk of process.stdin) { raw += chunk; if (raw.length > 1024 * 1024) break }
 try {
@@ -13,6 +14,10 @@ try {
     if(typeof tool==='string'&&/^(team_|spawn_agent$|delegate$|delegate_task$|task$|send_message$)/.test(tool)){
       refuse('Use existing Kraflr teammates through kraflr agent context / ask. Untracked agent creation and native team handoffs are disabled.')
     }
+    const repository=process.env.KRAFLR_SOURCE_REPOSITORY,input=event.tool_call?.input??event.preToolUse?.parameters??{}
+    // Cline's shell tools take a command string or a list of them.
+    const commands=[input,...Object.values(input??{})].flat().map(item=>typeof item==='string'?item:(item as {command?:unknown}|null)?.command).filter((item):item is string=>typeof item==='string')
+    if(repository&&commands.some(command=>unrestrictedClone(command,repository)))refuse(unrestrictedCloneRefusal)
     process.stdout.write('{}\n');process.exit(0)
   }
   try {

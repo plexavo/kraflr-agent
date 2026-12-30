@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { cloneFolderNames, publicRepository } from '../shared/source-acquisition.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { scopeFields } from '../shared/research.ts'
 import { parseWebTargets } from '../shared/web-scope.ts'
@@ -604,6 +606,10 @@ export function openStore(filename: string, options: { beforeMigrate?: (notice: 
     const binding = database.prepare('SELECT record FROM repository_checkouts WHERE panelId = ? AND scopeVersion = ?').get(id, scopeHistory[0]?.version ?? 0)
     const checkout = binding ? JSON.parse(String(binding.record)) as RepositoryCheckout : undefined
     if (scopeHistory[0] && checkout) scopeHistory[0] = { ...scopeHistory[0], checkoutPath: checkout.path, resolvedCommit: checkout.commit }
+    const latest = scopeHistory[0]
+    if (panel.type === 'source' && latest?.repositoryMode === 'known' && latest.workspacePath && publicRepository(latest.repository)) {
+      scopeHistory[0] = { ...latest, sourceFolder: join(latest.workspacePath, ...cloneFolderNames(panel, latest.repository)) }
+    }
     return { ...panel, scopeVersion: scopeHistory[0]?.version ?? 0, scopeHistory, ...(checkout && { checkout }) }
   }
 

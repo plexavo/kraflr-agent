@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import{existsSync}from'node:fs'
 import { mkdirSync, writeFileSync,lstatSync } from 'node:fs'
 import { mkdir, writeFile,readFile,lstat,rename,unlink } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
@@ -143,7 +144,9 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
         scopeGiven:true,outcome,auto:true,detail:session.redact(detail)})
     }catch{/* the log is never worth losing the session over */}
   }
-  const installPack = (cwd:string) => installMethodology(root,cwd)
+  const installPack = (cwd:string,panel:PanelDetail) => installMethodology(root,cwd,panel.type==='source')
+  // What the pre-tool hooks need to stop an agent downloading the whole reviewed repository at once.
+  const cloneGuard = (scope:{sourceFolder?:string;repository:string}):NodeJS.ProcessEnv => scope.sourceFolder?{KRAFLR_SOURCE_REPOSITORY:scope.repository}:{}
   /** Text every native session reads first. Each agent gets the shell syntax its own tool actually runs. */
   function sessionText(kind:NativeAgentKind,panel:PanelDetail,cwd:string,packLine=''){
     return (packLine?packLine+'\n\n':'') + agentContext(panel).text + '\n\nKraflr terminal workspace. Keep all research within this scope. The kraflr command is available on PATH.\n'
@@ -162,11 +165,11 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
   type Prepared = { args:string[]; env:NodeJS.ProcessEnv; hubFile:string; hubPort:number; workdir?:string }
   type Launch = { panel:PanelDetail; input:LaunchTerminalInput; saved?:SavedAgentSession; scope:ReturnType<ResearchStore['readSourceScope']>; id:string; cwd:string; token:string; nativeId?:string }
 
-  async function prepareCline({ panel, input, saved, id, cwd, nativeId }:Launch):Promise<Prepared>{
+  async function prepareCline({ panel, input, saved, scope, id, cwd, nativeId }:Launch):Promise<Prepared>{
     await privateFolder(join(cwd,'.cline'));await privateFolder(join(cwd,'.cline','hooks'))
     await privateFolder(join(cwd,'.cline','plugins'))
     await privateFile(join(cwd,'.cline','plugins','kraflr-team-policy.ts'),await readFile(join(root,'cli','cline-team-policy.ts'),'utf8'))
-    await privateFile(join(cwd, 'AGENTS.md'), sessionText('cline',panel,cwd,await installPack(cwd)))
+    await privateFile(join(cwd, 'AGENTS.md'), sessionText('cline',panel,cwd,await installPack(cwd,panel)))
     // Cline never reads an MCP file from the project folder: it is pointed at this session's file, which also keeps the researcher's own servers.
     const shared = process.env.CLINE_MCP_SETTINGS_PATH?.trim() || join(process.env.CLINE_DATA_DIR?.trim() || join(process.env.CLINE_DIR?.trim() || join(homedir(),'.cline'),'data'),'settings','cline_mcp_settings.json')
     const mcpFile = join(cwd,'.cline','cline_mcp_settings.json')
@@ -181,7 +184,7 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
     const hubFile=join(cwd,'cline-hub-'+randomUUID()+'.json')
     const args = ['--tui', '--cwd', cwd, '--hooks-dir', join(cwd, '.cline', 'hooks'), '--auto-approve', 'false', '--system', 'You are a scoped Kraflr teammate. Current role: '+(input.role??saved?.role??'check kraflr agent team')+'. Follow the saved scope and record leads with `kraflr agent lead`. Read AGENTS.md before source research. '+terminalTeamInstructions]
     if (nativeId) args.push('--id', nativeId)
-    return { args, hubFile, hubPort:port, env:{ CLINE_MCP_SETTINGS_PATH:mcpFile, GIT_CEILING_DIRECTORIES:dirname(cwd), CLINE_HUB_HOST:'127.0.0.1',CLINE_HUB_PORT:String(port),CLINE_HUB_PATHNAME:'/kraflr-'+id,CLINE_HUB_DISCOVERY_PATH:hubFile } }
+    return { args, hubFile, hubPort:port, env:{ ...cloneGuard(scope), CLINE_MCP_SETTINGS_PATH:mcpFile, GIT_CEILING_DIRECTORIES:dirname(cwd), CLINE_HUB_HOST:'127.0.0.1',CLINE_HUB_PORT:String(port),CLINE_HUB_PATHNAME:'/kraflr-'+id,CLINE_HUB_DISCOVERY_PATH:hubFile } }
   }
 
   async function prepareClaude({ panel, input, saved, scope, id, cwd, nativeId }:Launch):Promise<Prepared>{
@@ -192,7 +195,7 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
     await privateFolder(workdir)
     const role = input.role??saved?.role??'check kraflr agent team'
     const text = 'You are a scoped Kraflr teammate. Current role: '+role+'. Stay inside the saved scope and record leads with `kraflr agent lead`. '
-      + terminalTeamInstructions + '\n\n' + sessionText('claude',panel,cwd,await installPack(cwd))
+      + terminalTeamInstructions + '\n\n' + sessionText('claude',panel,cwd,await installPack(cwd,panel))
     await privateFile(join(cwd,'AGENTS.md'), text)
     // These settings apply to this session only (--settings); the researcher's own Claude Code configuration is never edited.
     const autonomy = autonomyFromEnvironment()
@@ -203,12 +206,14 @@ export function createNativeRuntime(scratch: string, store: ResearchStore, socke
     // mcpServers is only ever read from --mcp-config (or a project .mcp.json), never from --settings.
     const mcpConfigFile = join(cwd,'.claude','kraflr-mcp.json')
     await privateFile(mcpConfigFile, JSON.stringify(claudeMcpConfig(gateway),null,2)+'\n')
+    // The prepared checkout, or the folder the agent clones into.
+    const source = scope.checkoutPath ?? (scope.sourceFolder && existsSync(scope.sourceFolder) ? scope.sourceFolder : undefined)
     const args = ['--settings', settingsFile, '--mcp-config', mcpConfigFile, '--permission-mode', 'default', '--append-system-prompt-file', join(cwd,'AGENTS.md'),
       // Resume only a conversation that really started; Claude Code has nothing to resume before the first prompt.
       ...(nativeId ? ['--resume', nativeId] : ['--session-id', id]),
       // The session folder holds the live team roster and report files the agent is told to read and write.
-      '--add-dir', cwd, ...(scope.checkoutPath ? ['--add-dir', scope.checkoutPath] : [])]
-    return { args, hubFile:'', hubPort:0, workdir, env:{ GIT_CEILING_DIRECTORIES:dirname(workdir), KRAFLR_AUTONOMY:autonomy, ...(scope.accessMode==='read_only'&&scope.checkoutPath?{KRAFLR_READONLY_ROOT:scope.checkoutPath}:{}) } }
+      '--add-dir', cwd, ...(source ? ['--add-dir', source] : [])]
+    return { args, hubFile:'', hubPort:0, workdir, env:{ GIT_CEILING_DIRECTORIES:dirname(workdir), KRAFLR_AUTONOMY:autonomy, ...cloneGuard(scope), ...(scope.accessMode==='read_only'&&source?{KRAFLR_READONLY_ROOT:source}:{}) } }
   }
 
   async function launch(panel: PanelDetail, input: LaunchTerminalInput, saved?: SavedAgentSession) {

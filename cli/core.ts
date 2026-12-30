@@ -1,4 +1,6 @@
 import { createServer, type Socket } from 'node:net'
+import{createRepositoryCheckouts}from'../server/repository-checkout.ts'
+import{acquisitionRules,historyRules}from'../shared/source-acquisition.ts'
 import { randomBytes, createHash, timingSafeEqual, randomUUID } from 'node:crypto'
 import { mkdir, writeFile, unlink, chmod,realpath } from 'node:fs/promises'
 import { join, resolve, isAbsolute } from 'node:path'
@@ -78,6 +80,7 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
   const leadActions=createLeadActions(store,native.terminals,request=>delivery.send(request))
   const replay=createReplay(store,traffic)
   const semgrep=createSemgrepScan(surface)
+  const repositories=createRepositoryCheckouts(store)
   const collaboration=createCollaboration(store,native.terminals,(id,text)=>native.redact(id,text),delivery)
   const handoff=createHandoff(store,native.terminals,(id,text)=>native.redact(id,text),delivery)
   const app = buildApp(store, 4317, { terminals: native.terminals,onResearchTeam:team=>{terminalTeam=team} })
@@ -130,7 +133,8 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
               else if (request.method === 'context') {
                 const panel = store.readPanel(agent.panelId)
                 if (panel.type !== 'web') {
-                  const workspace = panel.scopeHistory[0]?.checkoutPath || panel.scopeHistory[0]?.workspacePath
+                  // Until the agent's clone is registered there is nothing of the target to scan.
+                  const scope = panel.scopeHistory[0], workspace = scope?.checkoutPath || (scope?.sourceFolder ? undefined : scope?.workspacePath)
                   if (workspace) semgrep.ensureScanned(agent.panelId, workspace)
                 }
                 const stage = store.readStage(agent.panelId), ceiling = proofCeiling(store, agent.panelId)
@@ -152,8 +156,26 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
               // The typed research journal. Validated here, so a record that does not state what the method requires is not saved at all.
               else if (request.method === 'journal') {
                 if(typeof params.type!=='string'||!journalTypes.includes(params.type as JournalType))throw new StoreError(400,journalHelp())
-                result=recordJournal(store,agent,params.type as JournalType,params,text=>native.redact(agent.id,text))
+                let fields=params
+                // The commits a history review cites are checked against the clone before it is saved.
+                if(params.type==='history_review'){
+                  const cited=(Array.isArray(params.commits)?params.commits:[params.commits]).flatMap((item:unknown)=>typeof item==='string'?item.split(/[\s,]+/):[]).filter(Boolean).slice(0,40)
+                  if(cited.length)fields={...params,commits:(await repositories.verifyHistory(agent.panelId,cited)).commits}
+                }
+                result=recordJournal(store,agent,params.type as JournalType,fields,text=>native.redact(agent.id,text))
                 reminders.recorded(agent.id)
+              }
+              else if (request.method === 'source') {
+                // The clone an agent makes for a source review: where it goes, its registration and each widening.
+                const panel=store.readPanel(agent.panelId),scope=panel.scopeHistory[0]
+                if(panel.type!=='source')throw new StoreError(409,'Only an open source review has a source clone.')
+                if(params.action==='register'){result={...await repositories.register(agent.panelId),next:'Registered. Review the git history and record `kraflr agent note history_review` before any lead or experiment.'};reminders.recorded(agent.id)}
+                else if(params.action==='widen'){
+                  if(typeof params.folders!=='string'||!params.folders.trim()||typeof params.reason!=='string'||params.reason.trim().length<15)throw new StoreError(400,'Give --folders "what you added" and --reason "why the review led there".')
+                  traffic.append({panelId:agent.panelId,agentId:agent.id,agent:agent.label,kind:'command',text:native.redact(agent.id,`Source widened: ${params.folders.trim()} (${params.reason.trim()})`).slice(0,700)})
+                  result={recorded:true}
+                }else result={folder:scope?.sourceFolder??scope?.checkoutPath??scope?.repository,registered:panel.checkout?{path:panel.checkout.path,commit:panel.checkout.commit}:null,
+                  rules:scope?[...acquisitionRules(scope),...historyRules(scope.checkoutPath??scope.sourceFolder??'')]:[]}
               }
               else if (request.method === 'state') {result=agentState(store,agent,params);reminders.readState(agent.id)}
               else if (request.method === 'resume') result=agentResume(store,agent,params)
@@ -209,7 +231,7 @@ async function startCore(dataDir:string,release:()=>Promise<void>){
                   reply:parsed.reply,summary:parsed.summary,fullReply:text,leads:parsed.leads,tasks:[],deadEnds:parsed.deadEnds,nextSteps:parsed.nextSteps }
                 store.startResearchRun(run); store.saveResearchRun({ ...run,status:'completed' }); result = { id:run.id,leads:parsed.leads.length }
                 reminders.recorded(agent.id)
-              } else throw new StoreError(403, 'Agents can only use their scoped state, journal, collaboration, lead and report commands: context, state, resume, note, stage, checkpoint, refusal, map, lead, confirm, kill, coverage, record, ask, send, inbox.')
+              } else throw new StoreError(403, 'Agents can only use their scoped state, journal, collaboration, lead and report commands: context, state, resume, note, stage, checkpoint, refusal, map, source, lead, confirm, kill, coverage, record, ask, send, inbox.')
             } else {
               if (!owner(request.token)) throw new StoreError(403, 'This runtime capability is unavailable.')
               if (request.method === 'ping') result = { pid:process.pid,version:1 }

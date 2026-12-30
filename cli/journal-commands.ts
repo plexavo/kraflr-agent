@@ -16,6 +16,21 @@ import { providerFor } from '../shared/model-events.ts'
 import { agentClosureRequested, agentKilled, closureRejected, closureRequest } from '../shared/evidence.ts'
 import { unreviewedFindings } from '../server/report.ts'
 
+/**
+ * A source review is built on code that is really there and on what its history shows. `history` asks for the history
+ * review too: needed before a claim (a lead or an experiment), not before reading and noting.
+ */
+export function requireSourceReady(store: ResearchStore, agent: AgentTerminalInfo, history: boolean) {
+  const panel = store.readPanel(agent.panelId), scope = panel.scopeHistory[0]
+  if (panel.type !== 'source' || !scope || scope.repositoryMode !== 'known' || !scope.repository) return
+  if (scope.sourceFolder && !panel.checkout) {
+    throw new StoreError(409, `Get the source first: follow "Getting the source" (clone in pieces into ${scope.sourceFolder}), then run \`kraflr agent source register\`.`)
+  }
+  if (history && !store.listJournal(agent.panelId, 'history_review', agent.scopeVersion ?? panel.scopeVersion, 1).length) {
+    throw new StoreError(409, 'Review the git history first: read the past security fixes, look for the same mistake elsewhere, then record it with `kraflr agent note history_review --commits "<hash>,<hash>" --looked-for "…" --found "…"`.')
+  }
+}
+
 /** Who wrote a record, as it is stored on it. The model is the exact string the adapter reported, not a family name. */
 function author(agent: AgentTerminalInfo) {
   return { agentId: agent.id, agentLabel: agent.label, model: agent.model ?? '',
@@ -46,6 +61,7 @@ export function recordCoverage(store: ResearchStore, agent: AgentTerminalInfo, p
     throw new StoreError(400, `A coverage row was not saved. Give \`kraflr agent coverage --surface "…" --risk "…" --outcome ${Object.keys(coverageOutcomeLabels).join('|')}\`:\n- ${lines.join('\n- ')}`)
   }
 
+  requireSourceReady(store, agent, false)
   const row = store.recordCoverage(agent.panelId, scopeVersion, parsed.data, author(agent))
   const open = openCoverageOutcomes.includes(row.outcome)
   return { recorded: true, id: row.id, outcome: row.outcome, surface: row.surface,
@@ -88,6 +104,8 @@ export function recordJournal(store: ResearchStore, agent: AgentTerminalInfo, ty
   let payload
   try { payload = parseJournal(type, journalInput(type, flags)) }
   catch (error) { throw error instanceof JournalError ? new StoreError(400, error.message) : error }
+
+  if (['observation', 'anomaly', 'hypothesis', 'experiment'].includes(type)) requireSourceReady(store, agent, type === 'experiment')
 
   // An experiment is a test of a named hypothesis, run at a proof level the researcher allowed, on an application somebody
   // has already described. Each of those is checked here rather than trusted to the instructions.
@@ -144,6 +162,7 @@ function nextStepHint(type: JournalType, record: JournalRecord): string {
     case 'hypothesis': return `Saved as ${record.id}. Now run the smallest safe test that separates it from its alternatives, and record the result with \`kraflr agent note experiment --hypothesis ${record.id}\`.`
     case 'experiment': return `Saved as ${record.id}. If it supports the claim, record the lead (or confirm it with proof and a control case). If it rules it out, say so by revising the hypothesis with --id and --result rejected.`
     case 'checkpoint': return `Saved as ${record.id}. The researcher can see it. A pivot or a closure that needed this checkpoint can now be requested.`
+    case 'history_review': return `Saved as ${record.id}. Leads and experiments are open now. Keep checking new areas you fetch against the same past mistakes.`
     case 'review': return `Saved as ${record.id}. Your verdict is attached to the record you reviewed.`
     case 'proof_gap': return `Saved as ${record.id}. This closes nothing: the lead stays open with the gap on its record, so the next session picks up a live thread with a named next step instead of a silence. If later work gets the missing piece, confirm or rule it out then.`
     default: return `Saved as ${record.id}.`

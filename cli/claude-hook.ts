@@ -1,6 +1,7 @@
 import { open, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { RpcClient } from './ipc.ts'
+import { unrestrictedClone, unrestrictedCloneRefusal } from '../shared/source-acquisition.ts'
 
 /** Claude Code lifecycle hook for Kraflr sessions. Reads one event on stdin, relays it to the runtime, and never changes a permission decision
  * except to deny two things Kraflr must track itself: untracked sub-agents and edits to a read-only source checkout. It also passes back the runtime's reminders to record research (see recording.ts). */
@@ -22,6 +23,8 @@ function denial(event: { tool_name?: unknown; tool_input?: Record<string, unknow
   const tool = typeof event.tool_name === 'string' ? event.tool_name : ''
   // A free session may use Claude Code's own sub-agents like any plain session; only an "ask" session routes teamwork through Kraflr.
   if (process.env.KRAFLR_AUTONOMY === 'ask' && untracked.test(tool)) return 'Use existing Kraflr teammates through kraflr agent context / ask. Untracked agent creation and native team handoffs are disabled.'
+  const repository = process.env.KRAFLR_SOURCE_REPOSITORY, command = event.tool_input?.command
+  if (repository && typeof command === 'string' && unrestrictedClone(command, repository)) return unrestrictedCloneRefusal
   const root = process.env.KRAFLR_READONLY_ROOT
   const file = event.tool_input?.file_path ?? event.tool_input?.notebook_path
   if (root && writers.test(tool) && typeof file === 'string' && inside(root, file)) {

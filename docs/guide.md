@@ -205,6 +205,15 @@ What it does **not** do, so you can judge how far to trust it:
 5. Agents report project-specific security hypotheses into Leads. Background facts remain General evidence, accessible through **Research record**. Stable evidence identities prevent exact duplicates. Matching titles/files with overlapping citations update the same lead even if the agent narrows its line range. Existing overlapping duplicates are reconciled on startup while preserving aliases, reviews and test history. Distinct titles/files or disjoint citations stay separate. A recorded lead is a claim; it becomes a Finding only through the three routes above.
 6. Agents verify leads themselves, however they judge best: a manual request, a script, a local build or a container they set up, or anything else that gives reliable evidence. Kraflr prescribes no method and has no approval step for it; the agent records the outcome with `kraflr agent confirm` or `kraflr agent kill`. If a lead sits unchecked, open it and choose **Verify**: that sends the Parent (or a Child, when no Parent is running) a plain "Verify this lead" with the lead's details, nothing more.
 
+### Source for an open source review
+
+For a public HTTPS repository (GitHub, GitLab, Codeberg or Bitbucket), Kraflr does not clone it. The agent does, in pieces, into `<workspace>/kraflr-clones/<panel>/<repository>/`: one commit, the full file list, and only the folders it needs, widening as the code leads it. The rules are set by Kraflr, cannot be edited, and are shown under **Scope → Source rules**. A local clone you name in the scope is used as it is.
+
+- Observations, hypotheses, leads and coverage are refused until the agent runs `kraflr agent source register`, which checks the clone’s origin, revision and cleanliness and pins its commit. A repository over 20,000 files is not accepted as one full checkout.
+- Leads and experiments are also refused until a history review is recorded (`kraflr agent note history_review`). Kraflr checks that the cited commits exist and that at least 50 commits, or the whole history, were fetched.
+- Claude Code and Cline sessions refuse a full `git clone` of the reviewed repository. OpenCode has no such hook. These limit mistakes; they do not stop every way a shell can download a repository.
+- A finding returned only inside an agent’s final report block is saved without these checks.
+
 For an unknown repository, leave its URL blank and add a discovery note. Ask the parent to find it, then use **Review repository** in Scope to review and save its suggestion. Changing scope stops that panel's earlier-scope agents and interrupts research/tests while preserving completed work.
 
 Cline and Claude Code readiness follows their actual native composer and lifecycle events. Mouse interaction does not make an idle teammate unavailable; clearing a draft or closing a menu restores readiness automatically. Active work, permission requests, questions, menus and unsent drafts block automatic prompt delivery. The pane displays the reason. **Mark native prompt ready** remains a checked fallback and cannot bypass those states.

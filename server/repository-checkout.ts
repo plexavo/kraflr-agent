@@ -6,27 +6,20 @@ import { randomUUID } from 'node:crypto'
 import { StoreError } from './db.ts'
 import type { ResearchStore } from './db.ts'
 import { fullCommit } from '../shared/source-review.ts'
+import { agentClones, cloneCommands, cloneFolderNames, largeRepositoryFiles, minimumHistory, publicRepository, repositoryKey } from '../shared/source-acquisition.ts'
 
 const execute = promisify(execFile)
-export function publicRepository(value: string) {
-  if (/[\s\\\p{C}]/u.test(value)) return
-  try {
-    const url = new URL(value)
-    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.port ||
-        !['github.com', 'gitlab.com', 'codeberg.org', 'bitbucket.org'].includes(url.hostname) ||
-        !/^\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_./-]+\/?$/.test(url.pathname) || url.pathname.split('/').some((part) => part === '..' || part === '.')) return
-    return url.href
-  } catch { return }
-}
+export { publicRepository }
 
-async function git(cwd: string, args: string[], signal: AbortSignal, network = false) {
+async function git(cwd: string, args: string[], signal: AbortSignal, network = false, maxBuffer = 8192) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(path|systemroot|windir|temp|tmp|home|userprofile|appdata|localappdata)$/i.test(key)))
   const { stdout } = await execute('git', ['--no-optional-locks', '--no-replace-objects', '-c', 'core.longpaths=true', '-c', 'core.hooksPath=/dev/null',
     '-c', 'core.fsmonitor=false', '-c', 'credential.helper=', '-c', 'submodule.recurse=false',
     '-c', 'protocol.allow=never', '-c', `protocol.https.allow=${network ? 'always' : 'never'}`, '-C', cwd, ...args], {
     env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
       GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_LFS_SKIP_SMUDGE: '1' },
-    signal, windowsHide: true, timeout: network ? 120_000 : 10_000, maxBuffer: 8192,
+    // Local checks on a very large checkout can take tens of seconds; only the network clone is held to two minutes.
+    signal, windowsHide: true, timeout: network ? 120_000 : 60_000, maxBuffer,
   })
   return stdout.trim()
 }
@@ -61,12 +54,20 @@ export function createRepositoryCheckouts(store: ResearchStore) {
     if(scope.workspacePath && !(await lstat(scope.workspacePath).catch(()=>null))?.isDirectory()){
       throw new StoreError(409,`The saved workspace folder is missing: ${scope.workspacePath}. Open Scope and choose its current location or a new workspace. No agent was started.`)
     }
+    if (!panel.checkout && agentClones(scope)) {
+      // The agent fetches this source. Kraflr only reserves the folder, and picks up a clone already in it from an earlier scope.
+      await ownedDirectory(scope.workspacePath, ...cloneFolderNames(panel, scope.repository))
+      if (await lstat(join(scope.sourceFolder, '.git')).then(() => true, () => false)) {
+        try { return (await register(panelId)).panel } catch { /* The agent is told what is wrong when it registers. */ }
+      }
+      return panel
+    }
     if (panel.checkout) {
       if(!(await lstat(panel.checkout.path).catch(()=>null))?.isDirectory())throw new StoreError(409,`The pinned source clone is missing: ${panel.checkout.path}. Restore that clone, or update the workspace in Scope to prepare a fresh copy. No agent was started.`)
       const pinned = await git(panel.checkout.path, ['rev-parse', '--verify', '--end-of-options', `${panel.checkout.commit}^{commit}`], lifetime.signal)
       if (pinned !== panel.checkout.commit) throw new StoreError(409, 'The pinned checkout is unavailable. Restore it or save a new scope.')
       const head = await git(panel.checkout.path, ['rev-parse', 'HEAD'], lifetime.signal)
-      if (head !== pinned || await git(panel.checkout.path, ['status', '--porcelain', '--untracked-files=normal'], lifetime.signal)) {
+      if (head !== pinned || await git(panel.checkout.path, ['status', '--porcelain', '--untracked-files=normal'], lifetime.signal, false, 1 << 26)) {
         throw new StoreError(409, 'The prepared checkout changed after it was pinned. Restore a clean checkout or save a new scope before researching it.')
       }
       return panel
@@ -102,7 +103,62 @@ export function createRepositoryCheckouts(store: ResearchStore) {
     }
     return store.saveCheckout({ panelId, scopeVersion: scope.version, repository: scope.repository, path, commit, preparedAt: new Date().toISOString() })
   }
+  const bulk = (cwd: string, args: string[]) => git(cwd, args, lifetime.signal, false, 1 << 28)
+  /** Checks the clone an agent made and pins it, so evidence, reports and later sessions refer to one exact commit. */
+  async function register(panelId: string) {
+    const panel = store.readPanel(panelId)
+    const scope = store.readSourceScope(panelId, panel.scopeVersion)
+    if (!agentClones(scope)) throw new StoreError(409, 'Kraflr already has the source for this panel; there is nothing to register.')
+    const folder = scope.sourceFolder, commands = cloneCommands(scope.repository, folder, scope.revision)
+    await ownedDirectory(scope.workspacePath, ...cloneFolderNames(panel, scope.repository))
+    if (!await lstat(join(folder, '.git')).then(() => true, () => false)) {
+      throw new StoreError(409, `There is no clone in ${folder} yet. Run:\n${commands.join('\n')}`)
+    }
+    const fail = (message: string) => { throw new StoreError(409, message) }
+    let origin = '', commit = ''
+    try {
+      origin = await git(folder, ['config', '--get', 'remote.origin.url'], lifetime.signal)
+      commit = await git(folder, ['rev-parse', '--verify', 'HEAD^{commit}'], lifetime.signal)
+    } catch { fail(`${folder} is not a complete Git clone. Remove its contents and clone again.`) }
+    if (repositoryKey(origin) !== repositoryKey(scope.repository)) fail(`The clone in ${folder} comes from ${origin}, not from the repository in scope, ${scope.repository}.`)
+    if (scope.revision && scope.revision !== 'HEAD') {
+      const wanted = await git(folder, ['rev-parse', '--verify', '--end-of-options', `${scope.revision}^{commit}`], lifetime.signal).catch(() => '')
+      if (wanted !== commit) fail(`The scope asks for revision ${scope.revision}, but the clone is at ${commit.slice(0, 12)}. Check out that revision (\n${commands.slice(0, -2).join('\n')}\n), then register again.`)
+    }
+    if (panel.checkout && panel.checkout.commit !== commit) fail(`This scope is pinned to ${panel.checkout.commit}. Run git checkout --detach ${panel.checkout.commit} in the clone, then register again.`)
+    if (await bulk(folder, ['status', '--porcelain', '--untracked-files=normal'])) fail('The clone has changed or untracked files. Restore it to a clean checkout; write notes and harnesses in your session folder.')
+    const entries = (await bulk(folder, ['ls-files', '-t'])).split('\n').filter(Boolean)
+    const files = entries.length, checkedOut = entries.filter((line) => !line.startsWith('S ')).length
+    if (files > largeRepositoryFiles && checkedOut === files) {
+      fail(`This repository has ${files} files and all of them are checked out. Keep only what you are reviewing: git -C "${folder}" sparse-checkout set <folder> [<folder>…], then register again. Nothing needs downloading again.`)
+    }
+    const saved = store.saveCheckout({ panelId, scopeVersion: scope.version, repository: scope.repository, path: folder, commit, preparedAt: new Date().toISOString() })
+    const shallow = await git(folder, ['rev-parse', '--is-shallow-repository'], lifetime.signal) === 'true'
+    return { panel: saved, path: folder, commit, files, checkedOut, shallow }
+  }
+  /** A history review is only accepted when the history was really fetched and the commits it cites are real. */
+  async function verifyHistory(panelId: string, commits: string[]) {
+    const panel = store.readPanel(panelId)
+    const scope = store.readSourceScope(panelId, panel.scopeVersion)
+    const path = scope.checkoutPath ?? (isAbsolute(scope.repository) ? scope.repository : '')
+    if (!path) throw new StoreError(409, 'Register the source clone first: kraflr agent source register.')
+    const depth = Number(await git(path, ['rev-list', '--count', 'HEAD'], lifetime.signal))
+    const shallow = await git(path, ['rev-parse', '--is-shallow-repository'], lifetime.signal) === 'true'
+    if (shallow && depth < minimumHistory) {
+      throw new StoreError(409, `Only ${depth} commit${depth === 1 ? '' : 's'} of history ${depth === 1 ? 'is' : 'are'} fetched. Run git -C "${path}" fetch --deepen=500, review the security fixes, then record the history review.`)
+    }
+    const resolved: string[] = []
+    for (const commit of commits) {
+      const full = /^[a-f0-9]{7,64}$/i.test(commit)
+        ? await git(path, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${commit}^{commit}`], lifetime.signal).catch(() => '') : ''
+      if (!full) throw new StoreError(400, `${commit} is not a commit in this clone. Cite the hashes you read with git show.`)
+      resolved.push(full)
+    }
+    return { commits: resolved, depth }
+  }
   return {
+    register: (panelId: string) => register(panelId).then(({ panel: _panel, ...summary }) => summary),
+    verifyHistory,
     prepare(panelId: string) {
       const key = `${panelId}:${store.readPanel(panelId).scopeVersion}`
       let job = active.get(key)

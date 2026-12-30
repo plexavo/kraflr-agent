@@ -18,6 +18,8 @@ function setup(workspace = '') {
   const store = openStore(':memory:'), panel = store.createPanel({ name: 'Flow', type: 'source' })
   store.saveScope(panel.id, 0, { ...emptyScope, targetName: 'Synthetic', repository: 'https://example.test/synthetic', revision: 'a'.repeat(40), accessMode: 'read_only', workspacePath: workspace })
   const parent: AgentTerminalInfo = { id: randomUUID(), panelId: panel.id, kind: 'claude', mode: 'terminal', label: 'Parent', state: 'running', chat: true, parent: true, promptReady: true, startedAt: 'now', scopeVersion: 1, exitCode: null }
+  // A source lead waits for the history review; these tests are about what comes after it.
+  store.addJournal({ panelId: panel.id, scopeVersion: 1, type: 'history_review', payload: { commits: ['a'.repeat(40)], lookedFor: 'Past injection fixes in this project', found: 'No earlier fix touches the search query builder at all.' }, supersedes: null, agentId: null, agentLabel: 'Researcher', model: '', provider: '' })
   const child: AgentTerminalInfo = { ...parent, id: randomUUID(), kind: 'cline', label: 'Child', parent: false }
   const lead = (title = 'Unparameterised search query', lines = '10-12') => recordLead(store, parent, { title, path: 'app/db.py', lines, plain: 'A search box lets a visitor drop raw text into the database query, which can expose other users\' data.', why: 'The query is built with an f-string.', hypothesis: 'The search term reaches SQL unescaped.', attack: 'Anyone who can call the search route.', impact: 'Rows of other users can be read.' })
   return { store, panel, parent, child, lead }
